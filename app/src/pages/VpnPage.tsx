@@ -1,5 +1,5 @@
 import { effect, platform, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import {
   api,
   type FailoverConfig,
@@ -36,11 +36,11 @@ import {
   TextField,
   ToggleChip,
 } from "../components/Ui";
-import { formatBytes, formatRate, R, S, pal } from "../theme";
+import { formatBytes, formatRate, R, S, usePalette as pal } from "../theme";
 
 type VpnTab = "nodes" | "p2p" | "nfrp" | "failover" | "check" | "connections" | "logs";
 
-export function VpnPage() {
+export function VpnPage(props: { onGoSubscriptions?: () => void }) {
   const tab = signal<VpnTab>("nodes");
   const snap = signal<VpnSnapshot | null>(null);
   const prefs = signal<VpnPreferences | null>(null);
@@ -51,9 +51,10 @@ export function VpnPage() {
   const profiles = signal<Profile[]>([]);
   const sources = signal<Subscription[]>([]);
 
-  const selectedKind = signal<string>("direct");
-  const selectedId = signal<string>("direct");
-  const optionsOpen = signal<boolean>(false);
+  const selectedKind = signal<string>("profile");
+  const selectedId = signal<string>("default");
+  const quickPaste = signal("");
+  const testingGroup = signal<string | null>(null);
 
   const p2pCfg = signal<P2pConfig | null>(null);
   const p2pStatus = signal<P2pStatus | null>(null);
@@ -98,6 +99,24 @@ export function VpnPage() {
       if (nfrpS) nfrpStatus.set(nfrpS);
       if (foS) foStatus.set(foS);
 
+      // Keep sensible default selection
+      if (s.selection) {
+        selectedKind.set(s.selection.kind);
+        selectedId.set(s.selection.id);
+      } else if (profs.some((x) => x.id === "default")) {
+        selectedKind.set("profile");
+        selectedId.set("default");
+      } else if (profs.length > 0) {
+        selectedKind.set("profile");
+        selectedId.set(profs[0].id);
+      } else if (srcs.length > 0) {
+        selectedKind.set("subscription");
+        selectedId.set(srcs[0].id);
+      } else {
+        selectedKind.set("direct");
+        selectedId.set("direct");
+      }
+
       if (s.state === "running") {
         const [n, c, l] = await Promise.all([
           api.vpnNodes().catch(() => ({ groups: [], proxies: [] })),
@@ -128,9 +147,7 @@ export function VpnPage() {
       p2pPeersText.set(pc.public_peers.join("\n"));
       nfrpCfg.set(nc);
       foCfg.set(fc);
-    } catch {
-      // ignore initial load race
-    }
+    } catch {}
   }
 
   effect(() => {
@@ -140,19 +157,45 @@ export function VpnPage() {
     return () => clearInterval(timer);
   });
 
-  async function startVpn() {
+  async function handleQuickImportAndConnect() {
+    const raw = quickPaste().trim();
+    if (!raw) {
+      showNotice("请先粘贴至少一条订阅链接", "err");
+      return;
+    }
     busy.set(true);
     try {
+      const res = await api.quickImportSubscriptions(raw, true);
+      quickPaste.set("");
+      const okCount = res.imported.length + res.refreshed.length;
+      if (okCount > 0) {
+        const failPart = res.failed.length ? `（${res.failed.length} 条失败）` : "";
+        showNotice(`已导入 ${okCount} 个订阅并自动连接${failPart}`, "ok");
+      } else if (res.failed.length > 0) {
+        showNotice(`导入失败：${res.failed[0].error}`, "err");
+      }
+      await refreshAll();
+    } catch (e: any) {
+      showNotice(e?.message ?? "导入失败", "err");
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function startVpn(override?: { kind: string; id: string }) {
+    busy.set(true);
+    try {
+      const target = override ?? { kind: selectedKind(), id: selectedId() };
       const s = await api.vpnStart({
-        kind: selectedKind(),
-        id: selectedId(),
+        kind: target.kind,
+        id: target.id,
         tun: false,
       });
       snap.set(s);
-      showNotice(`meow-rs 已启动（端口 ${s.mixed_port ?? 7890}）`, "ok");
+      showNotice(`代理已连接（本地端口 :${s.mixed_port ?? 7890}）`, "ok");
       await refreshAll();
     } catch (e: any) {
-      showNotice(e?.message ?? "启动内核失败", "err");
+      showNotice(e?.message ?? "连接失败", "err");
     } finally {
       busy.set(false);
     }
@@ -163,10 +206,10 @@ export function VpnPage() {
     try {
       const s = await api.vpnStop();
       snap.set(s);
-      showNotice("meow-rs 内核已停止（如已开启系统代理将自动关闭）", "info");
+      showNotice("代理已断开", "info");
       await refreshAll();
     } catch (e: any) {
-      showNotice(e?.message ?? "停止内核失败", "err");
+      showNotice(e?.message ?? "断开失败", "err");
     } finally {
       busy.set(false);
     }
@@ -176,9 +219,12 @@ export function VpnPage() {
     try {
       const s = await api.vpnSetMode(mode);
       snap.set(s);
-      showNotice(`代理模式已切换为 ${mode.toUpperCase()}`, "ok");
+      showNotice(
+        mode === "rule" ? "已切换为规则分流" : mode === "global" ? "已切换为全局代理" : "已切换为全部直连",
+        "ok",
+      );
     } catch (e: any) {
-      showNotice(e?.message ?? "切换代理模式失败", "err");
+      showNotice(e?.message ?? "切换模式失败", "err");
     }
   }
 
@@ -201,14 +247,7 @@ export function VpnPage() {
       if (!next.enable_tunnel_suite && (tab() === "p2p" || tab() === "nfrp" || tab() === "failover")) {
         tab.set("nodes");
       }
-      showNotice(
-        patch.enable_tunnel_suite === true
-          ? "已开启 EasyTier P2P / NFrp 穿透套件"
-          : patch.enable_tunnel_suite === false
-            ? "已关闭 P2P / NFrp 穿透套件并停止相关通道"
-            : "内核偏好已保存",
-        "ok",
-      );
+      showNotice("设置已更新", "ok");
       await refreshAll();
     } catch (e: any) {
       showNotice(e?.message ?? "保存失败", "err");
@@ -218,7 +257,7 @@ export function VpnPage() {
   async function selectNode(group: string, node: string) {
     try {
       await api.vpnChooseNode(group, node);
-      showNotice(`策略组 ${group} 已切换至 ${node}`, "ok");
+      showNotice(`已切换至 ${node}`, "ok");
       await refreshAll();
     } catch (e: any) {
       showNotice(e?.message ?? "切换节点失败", "err");
@@ -226,7 +265,7 @@ export function VpnPage() {
   }
 
   async function testNodeDelay(name: string) {
-    delayMap.update((m) => ({ ...m, [name]: { text: "测速中..." } }));
+    delayMap.update((m) => ({ ...m, [name]: { text: "..." } }));
     try {
       const res = await api.vpnTestDelay(name);
       delayMap.update((m) => ({
@@ -234,10 +273,24 @@ export function VpnPage() {
         [name]:
           res.ok && res.delay != null
             ? { text: `${res.delay} ms`, ms: res.delay }
-            : { text: res.error ?? "超时" },
+            : { text: "超时" },
       }));
-    } catch (e: any) {
-      delayMap.update((m) => ({ ...m, [name]: { text: e?.message ?? "失败" } }));
+    } catch {
+      delayMap.update((m) => ({ ...m, [name]: { text: "超时" } }));
+    }
+  }
+
+  async function testGroupDelays(g: VpnGroup) {
+    if (testingGroup()) return;
+    testingGroup.set(g.name);
+    try {
+      const targets = g.all.filter((n) => n !== "DIRECT" && n !== "REJECT");
+      for (let i = 0; i < targets.length; i += 6) {
+        const batch = targets.slice(i, i + 6);
+        await Promise.all(batch.map((name) => testNodeDelay(name)));
+      }
+    } finally {
+      testingGroup.set(null);
     }
   }
 
@@ -246,7 +299,7 @@ export function VpnPage() {
     try {
       const res = await api.vpnCheck(checkUrl());
       if (res.ok) {
-        checkResult.set(`连通成功：HTTP ${res.status}（${res.latency_ms} ms）`);
+        checkResult.set(`连通正常：HTTP ${res.status}（${res.latency_ms} ms）`);
       } else {
         checkResult.set(`连接失败：${res.error ?? "未知错误"}（${res.latency_ms} ms）`);
       }
@@ -335,7 +388,7 @@ export function VpnPage() {
       await api.failoverSaveConfig(cur);
       if (andStart) {
         foStatus.set(await api.failoverStart(cur));
-        showNotice("智能双通道切换已启动（P2P 优先 → NFrp 回退）", "ok");
+        showNotice("智能双通道切换已启动", "ok");
       } else {
         showNotice("智能切换配置已保存", "ok");
       }
@@ -358,26 +411,29 @@ export function VpnPage() {
   }
 
   const isRunning = () => snap()?.state === "running";
-  const selectedLabel = () => {
-    if (selectedKind() === "direct") return "内置直连模式";
+  const hasAnySub = () => sources().length > 0 || profiles().length > 0;
+  const activeName = () => {
+    if (snap()?.subscription_name) return snap()!.subscription_name!;
     if (selectedKind() === "profile") {
-      return profiles().find((x) => x.id === selectedId())?.name ?? selectedId();
+      return profiles().find((x) => x.id === selectedId())?.name ?? "默认聚合订阅";
     }
-    return sources().find((x) => x.id === selectedId())?.name ?? selectedId();
+    if (selectedKind() === "subscription") {
+      return sources().find((x) => x.id === selectedId())?.name ?? selectedId();
+    }
+    return "内置直连模式";
   };
 
   return (
     <Scroll style={{ flex: 1 }}>
-      <View style={{ padding: S.lg, gap: S.md, maxWidth: 1080 }}>
-        {/* Clean Apple HIG Page Header */}
+      <View style={{ padding: S.lg, gap: S.md, maxWidth: 960 }}>
         <PageHeader
-          title="代理与网络"
-          subtitle="纯 Rust 内嵌 meow-rs 内核 · 按需开启 EasyTier P2P 与 NFrp 回退"
+          title="代理"
+          subtitle={isRunning() ? `当前使用：${activeName()}` : "开箱即用 · 导入订阅后一键连接"}
           right={
             <View style={{ flexDirection: "row", gap: S.xs, alignItems: "center", flexWrap: "wrap" }}>
               <Badge
                 dot
-                label={isRunning() ? "meow-rs 运行中" : "meow-rs 已停止"}
+                label={isRunning() ? "已连接" : "未连接"}
                 tone={isRunning() ? "ok" : "muted"}
               />
               {platform.os === "android" ? (
@@ -385,42 +441,17 @@ export function VpnPage() {
                   dot
                   label={
                     platStatus()?.android_bridge.tun_fd_attached
-                      ? "Android TUN 已接管"
-                      : "Android VpnService 待命"
+                      ? "VPN 接管中"
+                      : `本地端口 ${snap()?.mixed_port ? `:${snap()!.mixed_port}` : "待命"}`
                   }
                   tone={platStatus()?.android_bridge.tun_fd_attached ? "ok" : "info"}
                 />
               ) : (
                 <Badge
                   dot
-                  label={
-                    platStatus()?.system_proxy_active
-                      ? `系统代理 ${platStatus()!.system_proxy_endpoint ?? "已开启"}`
-                      : "系统代理关闭"
-                  }
+                  label={platStatus()?.system_proxy_active ? "系统代理已开" : "系统代理关闭"}
                   tone={platStatus()?.system_proxy_active ? "ok" : "muted"}
                 />
-              )}
-              {prefs()?.enable_tunnel_suite ? (
-                <Badge
-                  dot
-                  label={
-                    foStatus()?.state === "running"
-                      ? `主通道 ${foStatus()!.active_path.toUpperCase()}`
-                      : p2pStatus()?.state === "running"
-                        ? "P2P 在线"
-                        : "P2P/FRP 已启用"
-                  }
-                  tone={
-                    foStatus()?.active_path === "p2p" || p2pStatus()?.p2p_connected
-                      ? "ok"
-                      : foStatus()?.active_path === "nfrp"
-                        ? "warn"
-                        : "info"
-                  }
-                />
-              ) : (
-                <Badge label="P2P/FRP 已关闭" tone="muted" />
               )}
             </View>
           }
@@ -429,7 +460,46 @@ export function VpnPage() {
         {notice() ? <Notice text={notice()!.text} tone={notice()!.tone} /> : null}
         {snap()?.error ? <Notice text={`错误：${snap()!.error}`} tone="err" /> : null}
 
-        {/* Primary Control & Telemetry Card */}
+        {/* First-Run Zero-Config Quick Onboarding (only when user has no subscriptions yet) */}
+        {!hasAnySub() ? (
+          <GroupSection
+            title="快速开始"
+            subtitle="粘贴一条或多条订阅链接（每行一个），自动导入、聚合节点并启动代理"
+          >
+            <Input
+              value={quickPaste()}
+              multiline
+              placeholder={"https://example.com/sub?token=...\n支持一次粘贴多条订阅链接，无需填名称或 ID"}
+              onChange={(e) => quickPaste.set(e.value)}
+              style={{
+                backgroundColor: pal().bgInput,
+                borderWidth: 1,
+                borderColor: pal().borderStrong,
+                borderRadius: R.md,
+                padding: 12,
+                minHeight: 84,
+                fontSize: 14,
+                color: pal().textPrimary,
+              }}
+            />
+            <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap", alignItems: "center" }}>
+              <ActionButton
+                label="导入并立即连接"
+                variant="primary"
+                disabled={busy()}
+                onPress={handleQuickImportAndConnect}
+              />
+              <ActionButton
+                label="仅直连启动"
+                variant="ghost"
+                disabled={busy()}
+                onPress={() => startVpn({ kind: "direct", id: "direct" })}
+              />
+            </View>
+          </GroupSection>
+        ) : null}
+
+        {/* Primary Calm Connection Control Card */}
         <GroupSection>
           <View
             style={{
@@ -440,31 +510,37 @@ export function VpnPage() {
               flexWrap: "wrap",
             }}
           >
-            {/* Primary CTA + Secondary Action */}
             <View style={{ flexDirection: "row", gap: S.xs, alignItems: "center", flexWrap: "wrap" }}>
-              <ActionButton
-                label={isRunning() ? "应用并重启" : "启动代理"}
-                variant="primary"
-                disabled={busy()}
-                onPress={startVpn}
-              />
               {isRunning() ? (
                 <ActionButton
-                  label="停止代理"
+                  label="断开连接"
                   variant="danger"
                   disabled={busy()}
                   onPress={stopVpn}
                 />
+              ) : (
+                <ActionButton
+                  label="一键连接"
+                  variant="primary"
+                  disabled={busy()}
+                  onPress={() => startVpn()}
+                />
+              )}
+              {props.onGoSubscriptions && hasAnySub() ? (
+                <ActionButton
+                  label="管理订阅"
+                  variant="ghost"
+                  onPress={props.onGoSubscriptions}
+                />
               ) : null}
             </View>
 
-            {/* Mode Segmented Control + Quick System Proxy Switch */}
             <View style={{ flexDirection: "row", gap: S.md, alignItems: "center", flexWrap: "wrap" }}>
               <SegmentedControl<"rule" | "global" | "direct">
                 items={[
-                  { id: "rule", label: "规则 Rule" },
-                  { id: "global", label: "全局 Global" },
-                  { id: "direct", label: "直连 Direct" },
+                  { id: "rule", label: "规则" },
+                  { id: "global", label: "全局" },
+                  { id: "direct", label: "直连" },
                 ]}
                 value={(snap()?.mode as "rule" | "global" | "direct") || "rule"}
                 onChange={(m) => switchProxyMode(m)}
@@ -484,186 +560,66 @@ export function VpnPage() {
             </View>
           </View>
 
-          <Hairline />
-
-          {/* Live Telemetry Row (tabular-nums) */}
-          <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
-            <MetricTile
-              label="上传速率"
-              value={isRunning() ? formatRate(snap()!.up_rate) : "—"}
-              sub={isRunning() ? `累计 ${formatBytes(snap()!.up_total)}` : undefined}
-            />
-            <MetricTile
-              label="下载速率"
-              value={isRunning() ? formatRate(snap()!.down_rate) : "—"}
-              sub={isRunning() ? `累计 ${formatBytes(snap()!.down_total)}` : undefined}
-            />
-            <MetricTile
-              label="混合代理端口"
-              value={snap()?.mixed_port ? `:${snap()!.mixed_port}` : "未监听"}
-              accent={isRunning()}
-              sub="HTTP + SOCKS5"
-            />
-            <MetricTile
-              label="活动连接"
-              value={String(snap()?.active_connections ?? 0)}
-              sub={selectedLabel()}
-            />
-            {prefs()?.enable_tunnel_suite ? (
-              <MetricTile
-                label="内网桥接端口"
-                value={snap()?.bridge_port ? `:${snap()!.bridge_port}` : "未开启"}
-                sub="127.0.0.1"
-              />
-            ) : null}
-          </View>
+          {isRunning() ? (
+            <>
+              <Hairline />
+              <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
+                <MetricTile
+                  label="上传"
+                  value={formatRate(snap()!.up_rate)}
+                  sub={`累计 ${formatBytes(snap()!.up_total)}`}
+                />
+                <MetricTile
+                  label="下载"
+                  value={formatRate(snap()!.down_rate)}
+                  sub={`累计 ${formatBytes(snap()!.down_total)}`}
+                />
+                <MetricTile
+                  label="本地代理端口"
+                  value={`:${snap()?.mixed_port ?? 7890}`}
+                  accent
+                  sub={`${snap()?.active_connections ?? 0} 个连接`}
+                />
+              </View>
+            </>
+          ) : null}
         </GroupSection>
 
-        {/* Progressive Disclosure: Profile Selection & Kernel Preferences */}
-        <DisclosureSection
-          title="配置来源与内核选项"
-          subtitle="切换运行配置、局域网共享及按需开启 EasyTier P2P / NFrp 穿透套件"
-          badge={<Badge label={selectedLabel()} tone="info" />}
-          open={optionsOpen()}
-          onOpenChange={(v) => optionsOpen.set(v)}
-        >
-          <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12, fontWeight: "600", color: pal().textSecondary }}>
-              运行配置来源
-            </Text>
-            <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
-              <ToggleChip
-                label="内置直连模式"
-                checked={selectedKind() === "direct"}
-                onToggle={() => {
-                  selectedKind.set("direct");
-                  selectedId.set("direct");
-                }}
-              />
-              {profiles().map((prof) => (
-                <ToggleChip
-                  label={`订阅: ${prof.name}`}
-                  checked={selectedKind() === "profile" && selectedId() === prof.id}
-                  onToggle={() => {
-                    selectedKind.set("profile");
-                    selectedId.set(prof.id);
-                  }}
-                />
-              ))}
-              {sources().map((s) => (
-                <ToggleChip
-                  label={`来源: ${s.name}`}
-                  checked={selectedKind() === "subscription" && selectedId() === s.id}
-                  onToggle={() => {
-                    selectedKind.set("subscription");
-                    selectedId.set(s.id);
-                  }}
-                />
-              ))}
-            </View>
-          </View>
-
-          {prefs() ? (
-            <View
-              style={{
-                backgroundColor: pal().bgCanvas,
-                borderRadius: R.md,
-                overflow: "hidden",
-              }}
-            >
-              <SettingRow
-                label="局域网共享 (Allow LAN)"
-                hint="允许局域网内其他设备连接本机混合代理端口"
-                divider
-                control={
-                  <NativeSwitch
-                    label="局域网共享"
-                    checked={prefs()!.allow_lan}
-                    onChange={(v) => savePrefsPatch({ allow_lan: v })}
-                  />
-                }
-              />
-              <SettingRow
-                label="开启 EasyTier P2P / NFrp 穿透套件"
-                hint="默认关闭；开启后将显示 P2P、NFrp 与智能双通道切换标签页"
-                divider
-                control={
-                  <NativeSwitch
-                    label="开启 P2P / FRP 穿透套件"
-                    checked={prefs()!.enable_tunnel_suite}
-                    onChange={(v) =>
-                      savePrefsPatch({
-                        enable_tunnel_suite: v,
-                        enable_bridge: v,
-                      })
-                    }
-                  />
-                }
-              />
-              {prefs()!.enable_tunnel_suite ? (
-                <SettingRow
-                  label="P2P / FRP 内网桥接监听"
-                  hint="仅在 127.0.0.1 开启 Shadowsocks 入站桥接供内网穿透转发"
-                  divider
-                  control={
-                    <NativeSwitch
-                      label="P2P / FRP 内网桥接"
-                      checked={prefs()!.enable_bridge}
-                      onChange={(v) => savePrefsPatch({ enable_bridge: v })}
-                    />
-                  }
-                />
-              ) : null}
-              <SettingRow
-                label="允许入站访问回环地址 (127.0.0.1)"
-                hint="meow-rs 默认拦截回环目标，仅本机内网桥接场景需开启"
-                control={
-                  <NativeSwitch
-                    label="允许入站访问回环"
-                    checked={prefs()!.allow_inbound_loopback}
-                    onChange={(v) => savePrefsPatch({ allow_inbound_loopback: v })}
-                  />
-                }
-              />
-            </View>
-          ) : null}
-        </DisclosureSection>
-
-        {/* Sub-navigation Segmented Tabs */}
+        {/* Sub-navigation: Clean everyday tabs (+ optional P2P/FRP only when enabled) */}
         <SubTabs<VpnTab>
           active={tab()}
           onSelect={(id) => tab.set(id)}
           items={
             prefs()?.enable_tunnel_suite
               ? [
-                  { id: "nodes", label: "节点组" },
+                  { id: "nodes", label: "节点" },
                   { id: "p2p", label: "EasyTier P2P" },
                   { id: "nfrp", label: "NFrp 回退" },
                   { id: "failover", label: "智能切换" },
-                  { id: "check", label: "连接测试" },
-                  { id: "connections", label: "活动连接" },
+                  { id: "check", label: "测速" },
+                  { id: "connections", label: "连接" },
                   { id: "logs", label: "日志" },
                 ]
               : [
-                  { id: "nodes", label: "节点组" },
-                  { id: "check", label: "连接测试" },
-                  { id: "connections", label: "活动连接" },
+                  { id: "nodes", label: "节点" },
+                  { id: "check", label: "连通性" },
+                  { id: "connections", label: "连接" },
                   { id: "logs", label: "日志" },
                 ]
           }
         />
 
-        {/* TAB 1: Nodes */}
+        {/* TAB 1: Nodes (Primary Everyday View) */}
         {tab() === "nodes" ? (
           <GroupSection
-            title="策略组与节点"
-            subtitle="点选节点即时切换并自动持久化，点击右侧图标单独测速"
+            title="节点选择"
+            subtitle="点选即可切换，支持整组一键测速"
           >
             {groups().length === 0 ? (
               <Text style={{ fontSize: 13, color: pal().textSecondary, paddingVertical: 6 }}>
                 {isRunning()
-                  ? "当前配置未定义可切换策略组（直连模式或无 proxy-groups）。"
-                  : "点击上方「启动代理」后即可在此选择策略组节点并测速。"}
+                  ? "当前为直连模式或未包含策略组；导入订阅后即可自动生成节点分组。"
+                  : "点击上方「一键连接」即可选择节点并测速。"}
               </Text>
             ) : (
               <View style={{ gap: S.md }}>
@@ -673,7 +629,7 @@ export function VpnPage() {
                       backgroundColor: pal().bgCanvas,
                       borderRadius: R.md,
                       padding: S.sm,
-                      gap: S.xs,
+                      gap: S.sm,
                     }}
                   >
                     <View
@@ -682,22 +638,28 @@ export function VpnPage() {
                         justifyContent: "space-between",
                         alignItems: "center",
                         flexWrap: "wrap",
-                        gap: 6,
+                        gap: 8,
                       }}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Text style={{ fontSize: 14, fontWeight: "600", color: pal().textPrimary }}>
+                        <Text style={{ fontSize: 15, fontWeight: "600", color: pal().textPrimary }}>
                           {g.name}
                         </Text>
-                        <Badge label={g.type} tone="muted" />
+                        <Badge dot label={g.now ?? "—"} tone="info" />
                       </View>
-                      <Badge dot label={g.now ?? "—"} tone="info" />
+                      <ActionButton
+                        label={testingGroup() === g.name ? "测速中..." : "一键测速"}
+                        variant="ghost"
+                        small
+                        disabled={testingGroup() !== null}
+                        onPress={() => testGroupDelays(g)}
+                      />
                     </View>
                     <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
                       {g.all.map((member) => {
                         const active = g.now === member;
                         const d = delayMap()[member];
-                        const delayTone =
+                        const delayColor =
                           d?.ms != null
                             ? d.ms < 150
                               ? pal().okFg
@@ -706,66 +668,44 @@ export function VpnPage() {
                                 : pal().errFg
                             : pal().textTertiary;
                         return (
-                          <View
+                          <Button
+                            disabled={!g.selectable}
+                            onPress={() => selectNode(g.name, member)}
                             style={{
-                              flexDirection: "row",
-                              alignItems: "center",
                               backgroundColor: active ? pal().accentSoft : pal().bgElevated,
                               borderWidth: 1,
                               borderColor: active ? pal().accent : pal().borderSubtle,
                               borderRadius: R.md,
-                              overflow: "hidden",
+                              paddingHorizontal: 12,
+                              paddingVertical: 8,
+                              minHeight: 38,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 8,
                             }}
                           >
-                            <Button
-                              disabled={!g.selectable}
-                              onPress={() => selectNode(g.name, member)}
+                            <Text
                               style={{
-                                paddingHorizontal: 11,
-                                paddingVertical: 7,
-                                minHeight: 34,
-                                flexDirection: "row",
-                                alignItems: "center",
-                                gap: 6,
+                                fontSize: 13,
+                                fontWeight: active ? "600" : "500",
+                                color: active ? pal().accent : pal().textPrimary,
                               }}
                             >
+                              {member}
+                            </Text>
+                            {d ? (
                               <Text
                                 style={{
-                                  fontSize: 13,
-                                  fontWeight: active ? "600" : "500",
-                                  color: active ? pal().accent : pal().textPrimary,
+                                  fontSize: 11,
+                                  fontWeight: "600",
+                                  color: delayColor,
+                                  fontVariant: ["tabular-nums"],
                                 }}
                               >
-                                {member}
+                                {d.text}
                               </Text>
-                              {d ? (
-                                <Text
-                                  style={{
-                                    fontSize: 11,
-                                    fontWeight: "600",
-                                    color: delayTone,
-                                    fontVariant: ["tabular-nums"],
-                                  }}
-                                >
-                                  {d.text}
-                                </Text>
-                              ) : null}
-                            </Button>
-                            <Button
-                              onPress={() => testNodeDelay(member)}
-                              accessibilityLabel={`测试 ${member} 延迟`}
-                              style={{
-                                paddingHorizontal: 8,
-                                paddingVertical: 7,
-                                minHeight: 34,
-                                borderLeftWidth: 1,
-                                borderColor: pal().borderSubtle,
-                                justifyContent: "center",
-                              }}
-                            >
-                              <Text style={{ fontSize: 11, color: pal().textSecondary }}>测速</Text>
-                            </Button>
-                          </View>
+                            ) : null}
+                          </Button>
                         );
                       })}
                     </View>
@@ -776,19 +716,19 @@ export function VpnPage() {
           </GroupSection>
         ) : null}
 
-        {/* TAB 2: EasyTier P2P */}
+        {/* TAB 2: EasyTier P2P (Only shown when explicitly enabled in Settings) */}
         {tab() === "p2p" && p2pCfg() ? (
           <GroupSection
-            title="EasyTier P2P 通道（内嵌 v2.7.2 · 无 TUN 纯用户态）"
-            subtitle="通过公共 STUN / 中继建立加密 P2P 隧道，零 Root 权限，跨桌面与 Android"
+            title="EasyTier P2P 通道"
+            subtitle="公共 STUN / 中继直连内网，零 Root 纯用户态"
             right={
               <Badge
                 dot
                 label={
                   p2pStatus()?.state === "running"
                     ? p2pStatus()!.p2p_connected
-                      ? "已打通 P2P 直连"
-                      : "运行中（等待对端）"
+                      ? "P2P 直连在线"
+                      : "等待对端"
                     : "未启动"
                 }
                 tone={p2pStatus()?.p2p_connected ? "ok" : "muted"}
@@ -798,100 +738,76 @@ export function VpnPage() {
             <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap", alignItems: "center" }}>
               <SegmentedControl<"exit_node" | "client">
                 items={[
-                  { id: "exit_node", label: "内网出口端（家/公司）" },
-                  { id: "client", label: "外部客户端（随身设备）" },
+                  { id: "exit_node", label: "内网出口端" },
+                  { id: "client", label: "随身客户端" },
                 ]}
                 value={(p2pCfg()!.role as "exit_node" | "client") || "exit_node"}
                 onChange={(r) => p2pCfg.update((c) => (c ? { ...c, role: r } : c))}
               />
               <ToggleChip
-                label="无 TUN 用户态"
-                checked={p2pCfg()!.no_tun}
-                onToggle={(v) => p2pCfg.update((c) => (c ? { ...c, no_tun: v } : c))}
-              />
-              <ToggleChip
-                label="开机自启 P2P"
+                label="开机自启"
                 checked={p2pCfg()!.auto_start}
                 onToggle={(v) => p2pCfg.update((c) => (c ? { ...c, auto_start: v, enabled: true } : c))}
               />
             </View>
-
             <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
               <TextField
-                label="节点主机名"
-                value={p2pCfg()!.hostname}
-                onChange={(v) => p2pCfg.update((c) => (c ? { ...c, hostname: v } : c))}
-              />
-              <TextField
-                label="网络名称（两端一致）"
+                label="网络名称"
                 value={p2pCfg()!.network_name}
                 onChange={(v) => p2pCfg.update((c) => (c ? { ...c, network_name: v } : c))}
               />
               <TextField
-                label="网络密钥（两端一致）"
+                label="网络密钥"
                 value={p2pCfg()!.network_secret}
                 masked
                 onChange={(v) => p2pCfg.update((c) => (c ? { ...c, network_secret: v } : c))}
               />
-            </View>
-
-            <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
               <TextField
                 label="本机虚拟 IP"
                 value={p2pCfg()!.virtual_ip}
                 placeholder="10.144.144.1"
                 onChange={(v) => p2pCfg.update((c) => (c ? { ...c, virtual_ip: v } : c))}
               />
-              <TextField
-                label="内网出口目标虚拟 IP"
-                value={p2pCfg()!.target_virtual_ip}
-                placeholder="10.144.144.1"
-                onChange={(v) => p2pCfg.update((c) => (c ? { ...c, target_virtual_ip: v } : c))}
-              />
-              <TextField
-                label="桥接端口（SS 入站）"
-                value={String(p2pCfg()!.bridge_port)}
-                onChange={(v) =>
-                  p2pCfg.update((c) => (c ? { ...c, bridge_port: Number(v) || 18388 } : c))
-                }
-              />
-              <TextField
-                label="客户端本地 SOCKS5 端口"
-                value={String(p2pCfg()!.client_socks5_port)}
-                onChange={(v) =>
-                  p2pCfg.update((c) => (c ? { ...c, client_socks5_port: Number(v) || 10808 } : c))
-                }
-              />
             </View>
-
-            <CodeArea
-              label="公共 STUN / 中继节点（每行一条）"
-              value={p2pPeersText()}
-              height={84}
-              onChange={(v) => p2pPeersText.set(v)}
-            />
-
+            <DisclosureSection title="更多 P2P 参数（主机名 / 端口 / 公共节点）">
+              <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
+                <TextField
+                  label="节点主机名"
+                  value={p2pCfg()!.hostname}
+                  onChange={(v) => p2pCfg.update((c) => (c ? { ...c, hostname: v } : c))}
+                />
+                <TextField
+                  label="出口目标虚拟 IP"
+                  value={p2pCfg()!.target_virtual_ip}
+                  onChange={(v) => p2pCfg.update((c) => (c ? { ...c, target_virtual_ip: v } : c))}
+                />
+                <TextField
+                  label="桥接端口"
+                  value={String(p2pCfg()!.bridge_port)}
+                  onChange={(v) =>
+                    p2pCfg.update((c) => (c ? { ...c, bridge_port: Number(v) || 18388 } : c))
+                  }
+                />
+                <TextField
+                  label="本地 SOCKS5 端口"
+                  value={String(p2pCfg()!.client_socks5_port)}
+                  onChange={(v) =>
+                    p2pCfg.update((c) => (c ? { ...c, client_socks5_port: Number(v) || 10808 } : c))
+                  }
+                />
+              </View>
+              <CodeArea
+                label="公共 STUN / 中继节点（每行一条）"
+                value={p2pPeersText()}
+                height={84}
+                onChange={(v) => p2pPeersText.set(v)}
+              />
+            </DisclosureSection>
             <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
+              <ActionButton label="保存并启动 P2P" variant="primary" disabled={busy()} onPress={() => saveP2p(true)} />
+              <ActionButton label="停止 P2P" variant="danger" disabled={busy() || p2pStatus()?.state !== "running"} onPress={stopP2p} />
               <ActionButton
-                label="保存并启动 P2P"
-                variant="primary"
-                disabled={busy()}
-                onPress={() => saveP2p(true)}
-              />
-              <ActionButton
-                label="仅保存配置"
-                variant="secondary"
-                disabled={busy()}
-                onPress={() => saveP2p(false)}
-              />
-              <ActionButton
-                label="停止 P2P"
-                variant="danger"
-                disabled={busy() || p2pStatus()?.state !== "running"}
-                onPress={stopP2p}
-              />
-              <ActionButton
-                label="生成 Clash 配置片段"
+                label="生成 Clash 片段"
                 variant="ghost"
                 onPress={async () => {
                   try {
@@ -902,59 +818,23 @@ export function VpnPage() {
                 }}
               />
             </View>
-
-            {(p2pStatus()?.peers.length ?? 0) > 0 ? (
-              <View style={{ gap: S.xs }}>
-                <Text style={{ fontSize: 13, fontWeight: "600", color: pal().textSecondary }}>
-                  已发现对端节点（{p2pStatus()!.peers.length}）
-                </Text>
-                {p2pStatus()!.peers.map((peer) => (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      padding: 10,
-                      borderRadius: R.md,
-                      backgroundColor: pal().bgCanvas,
-                      flexWrap: "wrap",
-                      gap: 8,
-                    }}
-                  >
-                    <Text style={{ fontSize: 13, fontWeight: "600", color: pal().textPrimary }}>
-                      {peer.hostname} ({peer.ipv4 || "无 IP"})
-                    </Text>
-                    <View style={{ flexDirection: "row", gap: 6 }}>
-                      <Badge
-                        dot
-                        label={peer.is_p2p ? "P2P 直连" : `中继 cost=${peer.cost}`}
-                        tone={peer.is_p2p ? "ok" : "warn"}
-                      />
-                      <Badge label={`${peer.latency_ms.toFixed(1)} ms`} tone="info" />
-                      <Badge label={peer.tunnel_proto} tone="muted" />
-                    </View>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-
             {p2pClient() ? (
               <View style={{ gap: S.xs }}>
                 <SectionTitle
-                  title="外部客户端 Clash / EasyTier 配置片段"
-                  subtitle={p2pClient()!.summary}
+                  title="Clash Fallback 配置片段"
                   right={
                     <CopyButton
                       text={`${p2pClient()!.clash_proxy_yaml}\n${p2pClient()!.failover_group_yaml}`}
-                      label="复制 Clash YAML"
+                      label="复制 YAML"
+                      small
                     />
                   }
                 />
                 <CodeArea
-                  label="Clash Fallback 节点组片段"
+                  label="Clash YAML"
                   value={`${p2pClient()!.clash_proxy_yaml}\n${p2pClient()!.failover_group_yaml}`}
                   readonly
-                  height={168}
+                  height={150}
                 />
               </View>
             ) : null}
@@ -964,8 +844,8 @@ export function VpnPage() {
         {/* TAB 3: NFrp Fallback */}
         {tab() === "nfrp" && nfrpCfg() ? (
           <GroupSection
-            title="NFrp（Rust-Frp）回退隧道"
-            subtitle="内嵌纯 Rust frp v1/v2 协议，兼容官方 Go frps 与 nfrp-server，P2P 不可用时兜底"
+            title="NFrp 回退隧道"
+            subtitle="P2P 不可达时自动兜底"
             right={
               <Badge
                 dot
@@ -976,161 +856,94 @@ export function VpnPage() {
           >
             <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
               <TextField
-                label="FRP 服务端地址（frps）"
+                label="服务端地址"
                 value={nfrpCfg()!.server_addr}
                 placeholder="frp.example.com"
                 onChange={(v) => nfrpCfg.update((c) => (c ? { ...c, server_addr: v } : c))}
               />
               <TextField
-                label="控制端口"
+                label="端口"
                 value={String(nfrpCfg()!.server_port)}
                 onChange={(v) =>
                   nfrpCfg.update((c) => (c ? { ...c, server_port: Number(v) || 7000 } : c))
                 }
               />
               <TextField
-                label="认证 Token"
+                label="Token"
                 value={nfrpCfg()!.token}
                 masked
                 onChange={(v) => nfrpCfg.update((c) => (c ? { ...c, token: v } : c))}
               />
             </View>
-
             <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
               <TextField
-                label="代理名称"
-                value={nfrpCfg()!.proxy_name}
-                onChange={(v) => nfrpCfg.update((c) => (c ? { ...c, proxy_name: v } : c))}
-              />
-              <TextField
-                label="公网暴露端口（remote_port）"
+                label="公网端口"
                 value={String(nfrpCfg()!.remote_port)}
                 onChange={(v) =>
                   nfrpCfg.update((c) => (c ? { ...c, remote_port: Number(v) || 18388 } : c))
                 }
               />
               <TextField
-                label="本地桥接端口（local_port）"
+                label="本地端口"
                 value={String(nfrpCfg()!.local_port)}
                 onChange={(v) =>
                   nfrpCfg.update((c) => (c ? { ...c, local_port: Number(v) || 18388 } : c))
                 }
               />
             </View>
-
-            <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap", alignItems: "center" }}>
-              <SegmentedControl<"v1" | "v2">
-                items={[
-                  { id: "v1", label: "协议 v1（官方默认）" },
-                  { id: "v2", label: "协议 v2（AEAD）" },
-                ]}
-                value={(nfrpCfg()!.wire_version as "v1" | "v2") || "v1"}
-                onChange={(w) => nfrpCfg.update((c) => (c ? { ...c, wire_version: w } : c))}
-              />
-              <ToggleChip
-                label="开机自启 NFrp"
-                checked={nfrpCfg()!.auto_start}
-                onToggle={(v) => nfrpCfg.update((c) => (c ? { ...c, auto_start: v, enabled: true } : c))}
-              />
-            </View>
-
             <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
-              <ActionButton
-                label="保存并启动 NFrp"
-                variant="primary"
-                disabled={busy()}
-                onPress={() => saveNfrp(true)}
-              />
-              <ActionButton
-                label="仅保存配置"
-                variant="secondary"
-                disabled={busy()}
-                onPress={() => saveNfrp(false)}
-              />
-              <ActionButton
-                label="停止 NFrp"
-                variant="danger"
-                disabled={busy() || nfrpStatus()?.state === "stopped"}
-                onPress={stopNfrp}
-              />
+              <ActionButton label="保存并启动 NFrp" variant="primary" disabled={busy()} onPress={() => saveNfrp(true)} />
+              <ActionButton label="停止 NFrp" variant="danger" disabled={busy() || nfrpStatus()?.state === "stopped"} onPress={stopNfrp} />
             </View>
-
             {nfrpStatus()?.error ? <Notice text={`NFrp 状态：${nfrpStatus()!.error}`} tone="err" /> : null}
-            {nfrpStatus()?.run_id ? (
-              <Text style={{ fontSize: 12, color: pal().textSecondary }}>
-                run_id: {nfrpStatus()!.run_id} · 已服务连接: {nfrpStatus()!.work_conns_served} · 重连: {nfrpStatus()!.reconnects}
-              </Text>
-            ) : null}
           </GroupSection>
         ) : null}
 
-        {/* TAB 4: Failover Supervisor */}
+        {/* TAB 4: Failover */}
         {tab() === "failover" && foCfg() ? (
           <GroupSection
-            title="智能双通道切换（P2P 优先 → NFrp 自动回退）"
-            subtitle="优先走 EasyTier P2P，失败自动无感切换慢速 NFrp，P2P 恢复自动切回"
+            title="智能双通道切换"
+            subtitle="优先 P2P 直连，不可达时自动切至 NFrp"
             right={
               <Badge
                 dot
-                label={`当前通道: ${(foStatus()?.active_path ?? "stopped").toUpperCase()}`}
-                tone={
-                  foStatus()?.active_path === "p2p"
-                    ? "ok"
-                    : foStatus()?.active_path === "nfrp"
-                      ? "warn"
-                      : "muted"
-                }
+                label={`当前：${(foStatus()?.active_path ?? "stopped").toUpperCase()}`}
+                tone={foStatus()?.active_path === "p2p" ? "ok" : foStatus()?.active_path === "nfrp" ? "warn" : "muted"}
               />
             }
           >
             <SegmentedControl<"auto" | "p2p" | "nfrp">
               items={[
-                { id: "auto", label: "自动（P2P 优先）" },
+                { id: "auto", label: "自动优先 P2P" },
                 { id: "p2p", label: "强制 P2P" },
                 { id: "nfrp", label: "强制 NFrp" },
               ]}
               value={(foCfg()!.mode as "auto" | "p2p" | "nfrp") || "auto"}
               onChange={(m) => switchFailoverMode(m)}
             />
-
             <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
               <TextField
-                label="本地统一入口端口"
+                label="本地入口端口"
                 value={String(foCfg()!.listen_port)}
-                onChange={(v) =>
-                  foCfg.update((c) => (c ? { ...c, listen_port: Number(v) || 18390 } : c))
-                }
+                onChange={(v) => foCfg.update((c) => (c ? { ...c, listen_port: Number(v) || 18390 } : c))}
               />
               <TextField
-                label="EasyTier SOCKS5 端口（0=直拨）"
-                value={String(foCfg()!.p2p_socks5_port)}
-                onChange={(v) =>
-                  foCfg.update((c) => (c ? { ...c, p2p_socks5_port: Number(v) || 0 } : c))
-                }
-              />
-              <TextField
-                label="P2P 目标（虚拟IP:端口）"
+                label="P2P 目标"
                 value={foCfg()!.p2p_target}
                 placeholder="10.144.144.1:18388"
                 onChange={(v) => foCfg.update((c) => (c ? { ...c, p2p_target: v } : c))}
               />
               <TextField
-                label="NFrp 回退目标（公网IP:端口）"
+                label="NFrp 目标"
                 value={foCfg()!.nfrp_target}
                 placeholder="frp.example.com:18388"
                 onChange={(v) => foCfg.update((c) => (c ? { ...c, nfrp_target: v } : c))}
               />
             </View>
-
             <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
+              <ActionButton label="启动智能切换" variant="primary" disabled={busy()} onPress={() => saveFailover(true)} />
               <ActionButton
-                label="保存并启动智能切换"
-                variant="primary"
-                disabled={busy()}
-                onPress={() => saveFailover(true)}
-              />
-              <ActionButton
-                label="停止智能切换"
+                label="停止"
                 variant="danger"
                 disabled={busy() || foStatus()?.state !== "running"}
                 onPress={async () => {
@@ -1139,35 +952,15 @@ export function VpnPage() {
                 }}
               />
             </View>
-
-            {foStatus() ? (
-              <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
-                <Badge
-                  dot
-                  label={`P2P: ${foStatus()!.p2p_healthy ? `健康 (${foStatus()!.p2p_latency_ms ?? 0}ms)` : "不可达"}`}
-                  tone={foStatus()!.p2p_healthy ? "ok" : "err"}
-                />
-                <Badge
-                  dot
-                  label={`NFrp: ${foStatus()!.nfrp_healthy ? `健康 (${foStatus()!.nfrp_latency_ms ?? 0}ms)` : "不可达"}`}
-                  tone={foStatus()!.nfrp_healthy ? "ok" : "warn"}
-                />
-                <Badge label={`切换次数 ${foStatus()!.switches}`} tone="info" />
-                <Badge label={`累计连接 ${foStatus()!.connections_total}`} tone="muted" />
-              </View>
-            ) : null}
           </GroupSection>
         ) : null}
 
-        {/* TAB 5: Check Connection */}
+        {/* TAB 5: Quick Connectivity Check */}
         {tab() === "check" ? (
-          <GroupSection
-            title="代理连通性测试"
-            subtitle="通过内嵌 meow-rs 混合代理发起 HTTP 探测"
-          >
-            <View style={{ flexDirection: "row", gap: S.sm, alignItems: "flex-end", flexWrap: "wrap" }}>
+          <GroupSection title="连通性测试" subtitle="通过当前代理测试网页访问延迟">
+            <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap", alignItems: "flex-end" }}>
               <TextField
-                label="测试 URL"
+                label="测试网址"
                 value={checkUrl()}
                 onChange={(v) => checkUrl.set(v)}
                 placeholder="https://www.gstatic.com/generate_204"
@@ -1182,13 +975,13 @@ export function VpnPage() {
         {tab() === "connections" ? (
           <GroupSection
             title={`活动连接（${conns().length}）`}
-            subtitle={`累计上传 ${formatBytes(snap()?.up_total ?? 0)} · 下载 ${formatBytes(snap()?.down_total ?? 0)}`}
+            subtitle={`累计 ↑${formatBytes(snap()?.up_total ?? 0)} · ↓${formatBytes(snap()?.down_total ?? 0)}`}
           >
             {conns().length === 0 ? (
               <Text style={{ fontSize: 13, color: pal().textSecondary }}>暂无活动连接。</Text>
             ) : (
               <View style={{ gap: S.xs }}>
-                {conns().slice(0, 50).map((c: any) => (
+                {conns().slice(0, 40).map((c: any) => (
                   <View
                     style={{
                       flexDirection: "row",
@@ -1204,14 +997,8 @@ export function VpnPage() {
                       <Text style={{ fontSize: 13, fontWeight: "600", color: pal().textPrimary }}>
                         {c.metadata?.host || c.metadata?.destinationIP || "unknown"}:{c.metadata?.destinationPort ?? ""}
                       </Text>
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          color: pal().textSecondary,
-                          fontVariant: ["tabular-nums"],
-                        }}
-                      >
-                        规则 {c.rule} · {(c.chains ?? []).join(" → ")} · ↑{formatBytes(c.upload ?? 0)} ↓{formatBytes(c.download ?? 0)}
+                      <Text style={{ fontSize: 11, color: pal().textSecondary, fontVariant: ["tabular-nums"] }}>
+                        {(c.chains ?? []).join(" → ")} · ↑{formatBytes(c.upload ?? 0)} ↓{formatBytes(c.download ?? 0)}
                       </Text>
                     </View>
                     <ActionButton
@@ -1233,10 +1020,10 @@ export function VpnPage() {
         {/* TAB 7: Logs */}
         {tab() === "logs" ? (
           <GroupSection
-            title="内核运行日志"
+            title="运行日志"
             right={
               <ActionButton
-                label="清空日志"
+                label="清空"
                 variant="ghost"
                 small
                 onPress={async () => {
@@ -1249,17 +1036,82 @@ export function VpnPage() {
             <CodeArea
               label={`最近 ${logs().length} 条`}
               readonly
-              height={240}
+              height={220}
               value={
                 logs().length === 0
                   ? "暂无日志"
-                  : logs()
-                      .map((l) => `[${l.level.toUpperCase()}] ${l.message}`)
-                      .join("\n")
+                  : logs().map((l) => `[${l.level.toUpperCase()}] ${l.message}`).join("\n")
               }
             />
           </GroupSection>
         ) : null}
+
+        {/* Quiet Collapsible: Switch active config / kernel switches */}
+        <DisclosureSection
+          title="切换运行配置与内核选项"
+          subtitle="默认自动使用「默认聚合订阅」，需要时可手动切换或调整局域网共享"
+          badge={<Badge label={activeName()} tone="muted" />}
+        >
+          <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
+            {profiles().map((prof) => (
+              <ToggleChip
+                label={prof.name}
+                checked={selectedKind() === "profile" && selectedId() === prof.id}
+                onToggle={() => {
+                  selectedKind.set("profile");
+                  selectedId.set(prof.id);
+                  startVpn({ kind: "profile", id: prof.id });
+                }}
+              />
+            ))}
+            {sources().map((s) => (
+              <ToggleChip
+                label={s.name}
+                checked={selectedKind() === "subscription" && selectedId() === s.id}
+                onToggle={() => {
+                  selectedKind.set("subscription");
+                  selectedId.set(s.id);
+                  startVpn({ kind: "subscription", id: s.id });
+                }}
+              />
+            ))}
+            <ToggleChip
+              label="内置直连"
+              checked={selectedKind() === "direct"}
+              onToggle={() => {
+                selectedKind.set("direct");
+                selectedId.set("direct");
+                startVpn({ kind: "direct", id: "direct" });
+              }}
+            />
+          </View>
+          {prefs() ? (
+            <View style={{ backgroundColor: pal().bgCanvas, borderRadius: R.md, overflow: "hidden" }}>
+              <SettingRow
+                label="允许局域网设备连接"
+                divider
+                control={
+                  <NativeSwitch
+                    label="允许局域网共享"
+                    checked={prefs()!.allow_lan}
+                    onChange={(v) => savePrefsPatch({ allow_lan: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="允许入站访问回环 (127.0.0.1)"
+                hint="仅本机内网桥接场景需开启"
+                control={
+                  <NativeSwitch
+                    label="允许入站访问回环"
+                    checked={prefs()!.allow_inbound_loopback}
+                    onChange={(v) => savePrefsPatch({ allow_inbound_loopback: v })}
+                  />
+                }
+              />
+            </View>
+          ) : null}
+        </DisclosureSection>
       </View>
     </Scroll>
   );

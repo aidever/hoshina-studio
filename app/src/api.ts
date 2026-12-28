@@ -322,6 +322,14 @@ export interface SysProxyApplyResult {
   message: string;
 }
 
+export interface QuickImportResponse {
+  imported: Subscription[];
+  refreshed: Subscription[];
+  failed: { url: string; error: string }[];
+  default_profile?: Profile | null;
+  vpn: VpnSnapshot;
+}
+
 export interface PrivilegeInfo {
   os: string;
   tun_privileged: boolean;
@@ -435,8 +443,13 @@ export const api = {
       body: JSON.stringify({ mode }),
     }),
 
-  // Sources (远星来信)
+  // Sources & One-Shot Quick Import
   listSources: () => req<Subscription[]>("/api/subscriptions"),
+  quickImportSubscriptions: (text: string, autoStart = true) =>
+    req<QuickImportResponse>("/api/subscriptions/quick-import", {
+      method: "POST",
+      body: JSON.stringify({ text, auto_start: autoStart }),
+    }),
   createSource: (payload: {
     id: string;
     url: string;

@@ -13,6 +13,7 @@ import { MONO_FONT, R, S, pal } from "../theme";
 
 export function PublicationsPage(props: {
   onOpenEditor: (profile: Profile | null) => void;
+  onBack?: () => void;
 }) {
   const profiles = signal<Profile[]>([]);
   const settings = signal<Settings | null>(null);
@@ -89,11 +90,16 @@ export function PublicationsPage(props: {
           title="订阅发布"
           subtitle="聚合外部来源、套用共享底稿与 Boa JavaScript 规则脚本，生成可订阅的 Clash YAML"
           right={
-            <ActionButton
-              label="+ 新建发布配置"
-              variant="primary"
-              onPress={() => props.onOpenEditor(null)}
-            />
+            <View style={{ flexDirection: "row", gap: S.xs }}>
+              {props.onBack ? (
+                <ActionButton label="返回" variant="ghost" onPress={props.onBack} />
+              ) : null}
+              <ActionButton
+                label="+ 新建发布配置"
+                variant="primary"
+                onPress={() => props.onOpenEditor(null)}
+              />
+            </View>
           }
         />
 

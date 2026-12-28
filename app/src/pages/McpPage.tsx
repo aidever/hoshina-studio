@@ -17,7 +17,7 @@ import {
 } from "../components/Ui";
 import { MONO_FONT, S, pal } from "../theme";
 
-export function McpPage() {
+export function McpPage(props: { onBack?: () => void }) {
   const data = signal<McpIndex | null>(null);
   const createOpen = signal<boolean>(false);
   const labelInput = signal("Claude / Codex Assistant");
@@ -163,6 +163,9 @@ export function McpPage() {
           subtitle="Streamable HTTP MCP 服务端，所有复制操作均直连跨平台原生剪贴板"
           right={
             <View style={{ flexDirection: "row", gap: S.xs, alignItems: "center" }}>
+              {props.onBack ? (
+                <ActionButton label="返回" variant="ghost" onPress={props.onBack} />
+              ) : null}
               <Badge
                 dot
                 label={data()?.enabled ? "MCP 已启用" : "MCP 未启用"}

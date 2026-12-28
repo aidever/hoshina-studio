@@ -148,6 +148,10 @@ pub fn build_router(state: App, enable_cors: bool) -> Router {
         // Subscriptions, Profiles, Versions, Settings
         .route("/api/subscriptions/refresh", post(api::refresh_all))
         .route(
+            "/api/subscriptions/quick-import",
+            post(api::quick_import_subscriptions),
+        )
+        .route(
             "/api/subscriptions/{id}/refresh",
             post(api::refresh_subscription),
         )

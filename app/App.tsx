@@ -27,21 +27,17 @@ import {
   type AppearanceMode,
 } from "./src/theme";
 
-type RouteId = "vpn" | "sources" | "publications" | "editor" | "mcp" | "settings";
+export type RouteId = "vpn" | "sources" | "settings" | "publications" | "editor" | "mcp";
 
-const NAV_ITEMS: {
-  id: RouteId;
-  icon: string;
-  label: string;
-  short: string;
-  group: "network" | "workspace";
-}[] = [
-  { id: "vpn", icon: "◎", label: "代理与网络", short: "代理", group: "network" },
-  { id: "sources", icon: "⇣", label: "外部来源", short: "来源", group: "workspace" },
-  { id: "publications", icon: "✦", label: "订阅发布", short: "订阅", group: "workspace" },
-  { id: "editor", icon: "✎", label: "配置编辑器", short: "编辑", group: "workspace" },
-  { id: "mcp", icon: "⌘", label: "AI / MCP", short: "MCP", group: "workspace" },
-  { id: "settings", icon: "⚙", label: "系统设置", short: "设置", group: "workspace" },
+const PRIMARY_NAV: { id: RouteId; icon: string; label: string }[] = [
+  { id: "vpn", icon: "◎", label: "代理" },
+  { id: "sources", icon: "✦", label: "订阅" },
+  { id: "settings", icon: "⚙", label: "设置" },
+];
+
+const ADVANCED_NAV: { id: RouteId; icon: string; label: string }[] = [
+  { id: "publications", icon: "✎", label: "规则与脚本" },
+  { id: "mcp", icon: "⌘", label: "AI / MCP" },
 ];
 
 const REMOTE_URL_KEY = "hoshina.remote_api_url";
@@ -119,7 +115,7 @@ function App() {
       .catch(() => {});
   });
 
-  // Android / Mobile native BackHandler adaptation (FlClash-style navigation stack)
+  // Android / Mobile native BackHandler adaptation
   if (isMobile) {
     effect(() => {
       try {
@@ -127,6 +123,10 @@ function App() {
           if (route() === "editor") {
             editingProfile.set(null);
             route.set("publications");
+            return true;
+          }
+          if (route() === "publications" || route() === "mcp") {
+            route.set("settings");
             return true;
           }
           if (route() !== "vpn") {
@@ -146,9 +146,7 @@ function App() {
     effect(() => {
       try {
         Application.setQuitMode(closeToTrayEnabled() ? "explicit" : "platform");
-      } catch {
-        // ignore in test/headless mode
-      }
+      } catch {}
     });
 
     effect(() => {
@@ -160,14 +158,10 @@ function App() {
           Application.on("quit", async () => {
             try {
               await api.setSysProxy({ enabled: false });
-            } catch {
-              // ignore if already stopped
-            }
+            } catch {}
           }),
         );
-      } catch {
-        // ignore off standalone desktop
-      }
+      } catch {}
 
       const syncTrayState = async () => {
         try {
@@ -182,9 +176,7 @@ function App() {
             (await api.platformConfig().catch(() => null))?.close_to_tray ??
               closeToTrayEnabled(),
           );
-        } catch {
-          // ignore transient poll errors
-        }
+        } catch {}
       };
 
       syncTrayState();
@@ -207,13 +199,10 @@ function App() {
         Tray.set({
           icon: hoshinaAvatar,
           tooltip: running
-            ? `Hoshina Studio · 运行中 (${mode.toUpperCase()}${sysProxyOn ? " · 系统代理" : ""})`
+            ? `Hoshina Studio · 已连接 (${mode.toUpperCase()}${sysProxyOn ? " · 系统代理" : ""})`
             : "Hoshina Studio · 星奈小筑",
           menu: [
-            {
-              label: "显示主窗口",
-              onSelect: () => showMainWindow(),
-            },
+            { label: "显示主窗口", onSelect: () => showMainWindow() },
             { type: "separator" },
             {
               label: sysProxyOn ? "关闭系统代理" : "开启系统代理",
@@ -229,7 +218,7 @@ function App() {
               label: "代理模式",
               submenu: [
                 {
-                  label: "规则模式 (Rule)",
+                  label: "规则模式",
                   checked: mode === "rule",
                   disabled: !running,
                   onSelect: () => {
@@ -237,7 +226,7 @@ function App() {
                   },
                 },
                 {
-                  label: "全局模式 (Global)",
+                  label: "全局模式",
                   checked: mode === "global",
                   disabled: !running,
                   onSelect: () => {
@@ -245,7 +234,7 @@ function App() {
                   },
                 },
                 {
-                  label: "直连模式 (Direct)",
+                  label: "直连模式",
                   checked: mode === "direct",
                   disabled: !running,
                   onSelect: () => {
@@ -256,7 +245,7 @@ function App() {
             },
             { type: "separator" },
             {
-              label: running ? "停止代理内核" : "启动代理内核（直连）",
+              label: running ? "断开代理" : "连接代理",
               onSelect: () => {
                 if (running) {
                   api.vpnStop().then(() => {
@@ -265,7 +254,8 @@ function App() {
                   }).catch(() => {});
                 } else {
                   api
-                    .vpnStart({ kind: "direct", id: "direct", tun: false })
+                    .vpnStart({ kind: "profile", id: "default", tun: false })
+                    .catch(() => api.vpnStart({ kind: "direct", id: "direct", tun: false }))
                     .then(() => trayRunning.set(true))
                     .catch(() => {});
                 }
@@ -288,9 +278,7 @@ function App() {
           ],
           onClick: () => showMainWindow(),
         });
-      } catch {
-        // Tray unavailable in headless test runner
-      }
+      } catch {}
     });
   }
 
@@ -316,29 +304,45 @@ function App() {
     }
     switch (route()) {
       case "vpn":
-        return <VpnPage />;
+        return <VpnPage onGoSubscriptions={() => route.set("sources")} />;
       case "sources":
-        return <SourcesPage />;
+        return (
+          <SourcesPage
+            onOpenEditor={openEditor}
+            onOpenPublications={() => route.set("publications")}
+            onGoVpn={() => route.set("vpn")}
+          />
+        );
       case "publications":
-        return <PublicationsPage onOpenEditor={openEditor} />;
+        return (
+          <PublicationsPage
+            onOpenEditor={openEditor}
+            onBack={() => route.set("sources")}
+          />
+        );
       case "editor":
         return (
           <EditorPage
             initial={editingProfile()}
             onBack={() => {
               editingProfile.set(null);
-              route.set("publications");
+              route.set("sources");
             }}
           />
         );
       case "mcp":
-        return <McpPage />;
+        return <McpPage onBack={() => route.set("settings")} />;
       case "settings":
-        return <SettingsPage embeddedUrl={embeddedUrl()} />;
+        return (
+          <SettingsPage
+            embeddedUrl={embeddedUrl()}
+            onOpenAdvanced={(target) => route.set(target)}
+          />
+        );
     }
   }
 
-  // Mobile layout (Android / iOS): Liquid Glass top bar + content + floating tab bar
+  // Mobile layout (Android / iOS): Clean 3-tab Apple HIG Liquid Glass chrome
   if (isMobile) {
     return (
       <View
@@ -367,21 +371,16 @@ function App() {
               src={hoshinaAvatar}
               style={{ width: 28, height: 28, borderRadius: R.sm }}
             />
-            <View>
-              <Text style={{ fontSize: 16, fontWeight: "700", color: pal().textPrimary }}>
-                星奈小筑
-              </Text>
-              <Text style={{ fontSize: 11, color: pal().textSecondary }}>
-                Hoshina Studio · v{CoreRuntime.version()}
-              </Text>
-            </View>
+            <Text style={{ fontSize: 17, fontWeight: "700", color: pal().textPrimary }}>
+              星奈小筑
+            </Text>
           </View>
           <Button
             onPress={cycleAppearance}
             style={{
               backgroundColor: pal().bgTertiary,
               borderRadius: R.pill,
-              paddingHorizontal: 10,
+              paddingHorizontal: 11,
               paddingVertical: 6,
               minHeight: 32,
               justifyContent: "center",
@@ -402,22 +401,23 @@ function App() {
             backdropFilter: "blur(20px) saturate(180%)",
             borderTopWidth: 1,
             borderColor: pal().glassBorder,
-            paddingHorizontal: 8,
+            paddingHorizontal: 12,
             paddingVertical: 6,
-            gap: 4,
+            gap: 8,
           }}
         >
-          {NAV_ITEMS.filter((i) => i.id !== "editor").map((item) => {
+          {PRIMARY_NAV.map((item) => {
             const active =
               route() === item.id ||
-              (route() === "editor" && item.id === "publications");
+              (item.id === "sources" && (route() === "publications" || route() === "editor")) ||
+              (item.id === "settings" && route() === "mcp");
             return (
               <Button
                 selected={active}
                 onPress={() => selectMobileTab(item.id)}
                 style={{
                   flex: 1,
-                  minHeight: 46,
+                  minHeight: 48,
                   borderRadius: R.md,
                   backgroundColor: active ? pal().accentSoft : "transparent",
                   alignItems: "center",
@@ -426,12 +426,7 @@ function App() {
                   paddingVertical: 5,
                 }}
               >
-                <Text
-                  style={{
-                    fontSize: 14,
-                    color: active ? pal().accent : pal().textSecondary,
-                  }}
-                >
+                <Text style={{ fontSize: 15, color: active ? pal().accent : pal().textSecondary }}>
                   {item.icon}
                 </Text>
                 <Text
@@ -441,7 +436,7 @@ function App() {
                     color: active ? pal().accent : pal().textSecondary,
                   }}
                 >
-                  {item.short}
+                  {item.label}
                 </Text>
               </Button>
             );
@@ -451,8 +446,7 @@ function App() {
     );
   }
 
-  // Desktop layout (macOS arm64 / Windows amd64 / Linux amd64):
-  // Apple HIG Liquid Glass collapsible sidebar + clean content canvas
+  // Desktop layout: Apple HIG Liquid Glass sidebar (3 primary tabs + quiet advanced tools)
   const tb = (() => {
     try {
       return titleBar();
@@ -461,6 +455,7 @@ function App() {
     }
   })();
   const topInset = tb.height > 0 ? Math.max(tb.height, 40) : 14;
+
   return (
     <View
       style={{
@@ -469,11 +464,10 @@ function App() {
         backgroundColor: pal().bgCanvas,
       }}
     >
-      {/* Apple HIG Translucent Liquid Glass Sidebar */}
       <View
         macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}
         style={{
-          width: sidebarCollapsed() ? 68 : 228,
+          width: sidebarCollapsed() ? 68 : 216,
           backgroundColor: pal().glassSidebar,
           backdropFilter: "blur(24px) saturate(180%)",
           borderRightWidth: 1,
@@ -486,7 +480,6 @@ function App() {
         }}
       >
         <View style={{ gap: S.md }}>
-          {/* Brand + Sidebar Collapse Trigger */}
           <View
             style={{
               flexDirection: "row",
@@ -528,7 +521,6 @@ function App() {
                 borderRadius: R.sm,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: "transparent",
               }}
             >
               <Text style={{ fontSize: 14, color: pal().textSecondary }}>
@@ -537,22 +529,9 @@ function App() {
             </Button>
           </View>
 
-          {/* Group 1: Network */}
+          {/* Everyday Primary Navigation */}
           <View style={{ gap: 3 }}>
-            {!sidebarCollapsed() ? (
-              <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: "600",
-                  color: pal().textTertiary,
-                  paddingHorizontal: 10,
-                  paddingBottom: 3,
-                }}
-              >
-                网络与代理
-              </Text>
-            ) : null}
-            {NAV_ITEMS.filter((i) => i.group === "network").map((item) => {
+            {PRIMARY_NAV.map((item) => {
               const active = route() === item.id;
               return (
                 <Button
@@ -562,26 +541,21 @@ function App() {
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: sidebarCollapsed() ? "center" : "flex-start",
-                    gap: 9,
+                    gap: 10,
                     backgroundColor: active ? pal().accentSoft : "transparent",
                     borderRadius: R.md,
                     paddingHorizontal: sidebarCollapsed() ? 0 : 10,
-                    paddingVertical: 8,
-                    minHeight: 36,
+                    paddingVertical: 9,
+                    minHeight: 38,
                   }}
                 >
-                  <Text
-                    style={{
-                      fontSize: 14,
-                      color: active ? pal().accent : pal().textSecondary,
-                    }}
-                  >
+                  <Text style={{ fontSize: 15, color: active ? pal().accent : pal().textSecondary }}>
                     {item.icon}
                   </Text>
                   {!sidebarCollapsed() ? (
                     <Text
                       style={{
-                        fontSize: 13,
+                        fontSize: 14,
                         fontWeight: active ? "600" : "500",
                         color: active ? pal().accent : pal().textPrimary,
                       }}
@@ -594,8 +568,8 @@ function App() {
             })}
           </View>
 
-          {/* Group 2: Studio Workspace */}
-          <View style={{ gap: 3 }}>
+          {/* Quiet Advanced Tools */}
+          <View style={{ gap: 3, paddingTop: 4 }}>
             {!sidebarCollapsed() ? (
               <Text
                 style={{
@@ -606,38 +580,30 @@ function App() {
                   paddingBottom: 3,
                 }}
               >
-                工作台
+                高级工具
               </Text>
             ) : null}
-            {NAV_ITEMS.filter((i) => i.group === "workspace").map((item) => {
-              const active = route() === item.id;
+            {ADVANCED_NAV.map((item) => {
+              const active =
+                route() === item.id ||
+                (item.id === "publications" && route() === "editor");
               return (
                 <Button
                   selected={active}
-                  onPress={() => {
-                    if (item.id === "editor") {
-                      editingProfile.set(null);
-                    }
-                    route.set(item.id);
-                  }}
+                  onPress={() => route.set(item.id)}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: sidebarCollapsed() ? "center" : "flex-start",
-                    gap: 9,
+                    gap: 10,
                     backgroundColor: active ? pal().accentSoft : "transparent",
                     borderRadius: R.md,
                     paddingHorizontal: sidebarCollapsed() ? 0 : 10,
                     paddingVertical: 8,
-                    minHeight: 36,
+                    minHeight: 34,
                   }}
                 >
-                  <Text
-                    style={{
-                      fontSize: 14,
-                      color: active ? pal().accent : pal().textSecondary,
-                    }}
-                  >
+                  <Text style={{ fontSize: 13, color: active ? pal().accent : pal().textTertiary }}>
                     {item.icon}
                   </Text>
                   {!sidebarCollapsed() ? (
@@ -645,7 +611,7 @@ function App() {
                       style={{
                         fontSize: 13,
                         fontWeight: active ? "600" : "500",
-                        color: active ? pal().accent : pal().textPrimary,
+                        color: active ? pal().accent : pal().textSecondary,
                       }}
                     >
                       {item.label}
@@ -657,7 +623,7 @@ function App() {
           </View>
         </View>
 
-        {/* Subtle Status & Appearance Footer */}
+        {/* Minimal Status & Appearance Footer */}
         <View
           style={{
             borderTopWidth: 1,
@@ -686,7 +652,7 @@ function App() {
                   }}
                 />
                 <Text style={{ fontSize: 12, fontWeight: "500", color: pal().textSecondary }}>
-                  {trayRunning() ? "内核运行中" : "内核待命"}
+                  {trayRunning() ? "已连接" : "未连接"}
                 </Text>
               </View>
               <Text style={{ fontSize: 11, color: pal().textTertiary }}>
@@ -721,7 +687,6 @@ function App() {
         </View>
       </View>
 
-      {/* Main Content Area */}
       <View
         style={{
           flex: 1,
@@ -742,8 +707,8 @@ mount(() =>
     <Window
       id="main"
       title="星奈小筑 · Hoshina Studio"
-      defaultSize={{ width: 1200, height: 780 }}
-      minSize={{ width: 760, height: 540 }}
+      defaultSize={{ width: 1160, height: 760 }}
+      minSize={{ width: 720, height: 520 }}
       backdrop="window"
       titleBar={{ style: "hidden", height: 44 }}
       closeOnPress={!closeToTrayEnabled()}

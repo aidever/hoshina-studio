@@ -105,6 +105,34 @@ async fn core_studio_vpn_failover_and_mcp_e2e() {
     assert_eq!(sub["id"], "mock-airport");
     assert_eq!(sub["nodes_count"], 1);
 
+    // 3b. Quick one-shot batch import -> auto-provisions built-in "default" outbound subscription & starts meow-rs!
+    let quick = send_json(
+        &client,
+        reqwest::Method::POST,
+        &format!("{base}/api/subscriptions/quick-import"),
+        &json!({
+            "text": format!("http://{mock_addr}/sub.yaml\nhttp://{mock_addr}/sub.yaml?extra=1"),
+            "auto_start": true
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(quick["imported"].as_array().unwrap().len(), 1);
+    assert_eq!(quick["refreshed"].as_array().unwrap().len(), 1);
+    assert_eq!(quick["default_profile"]["id"], "default");
+    assert_eq!(quick["vpn"]["state"], "running");
+
+    // Verify /sub/default serves valid Clash YAML immediately out-of-the-box
+    let sub_yaml_resp = client
+        .get(format!("{base}/sub/default"))
+        .send()
+        .await
+        .unwrap();
+    assert!(sub_yaml_resp.status().is_success());
+    let sub_yaml = sub_yaml_resp.text().await.unwrap();
+    assert!(sub_yaml.contains("Tokyo-SS"));
+    assert!(sub_yaml.contains("节点选择"));
+
     // 4. Create publication profile & run Boa JS transform in-process
     let profile_payload = json!({
         "id": "home-main",

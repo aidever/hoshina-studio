@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 fn id_valid(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 32
@@ -328,11 +328,304 @@ async fn write_subscription(
     tx.commit().await?;
     Ok(Json(sub))
 }
+pub const DEFAULT_PROFILE_ID: &str = "default";
+
+const DEFAULT_OUTBOUND_SCRIPT: &str = r#"function main(config) {
+  var proxies = Array.isArray(config.proxies) ? config.proxies : [];
+  var names = [];
+  for (var i = 0; i < proxies.length; i++) {
+    if (proxies[i] && proxies[i].name) names.push(proxies[i].name);
+  }
+  var autoGroup = {
+    name: "⚡ 自动选择",
+    type: "url-test",
+    proxies: names.length ? names : ["DIRECT"],
+    url: "http://www.gstatic.com/generate_204",
+    interval: 300,
+    tolerance: 50
+  };
+  var mainGroup = {
+    name: "🚀 节点选择",
+    type: "select",
+    proxies: ["⚡ 自动选择", "DIRECT"].concat(names)
+  };
+  var directGroup = {
+    name: "🎯 全球直连",
+    type: "select",
+    proxies: ["DIRECT", "🚀 节点选择"]
+  };
+  config["proxy-groups"] = [mainGroup, autoGroup, directGroup];
+  if (!Array.isArray(config.rules) || config.rules.length === 0) {
+    config.rules = [
+      "DOMAIN-SUFFIX,local,🎯 全球直连",
+      "IP-CIDR,127.0.0.0/8,🎯 全球直连,no-resolve",
+      "IP-CIDR,10.0.0.0/8,🎯 全球直连,no-resolve",
+      "IP-CIDR,172.16.0.0/12,🎯 全球直连,no-resolve",
+      "IP-CIDR,192.168.0.0/16,🎯 全球直连,no-resolve",
+      "IP-CIDR,100.64.0.0/10,🎯 全球直连,no-resolve",
+      "DOMAIN-SUFFIX,cn,🎯 全球直连",
+      "MATCH,🚀 节点选择"
+    ];
+  }
+  return config;
+}"#;
+
+fn build_default_profile(subscription_ids: Vec<String>, now: &str) -> Profile {
+    Profile {
+        overrides: Vec::new(),
+        pinned: None,
+        subscription_token: None,
+        id: DEFAULT_PROFILE_ID.into(),
+        name: "默认聚合订阅".into(),
+        subscription_ids,
+        yaml_config: serde_json::json!({
+            "mode": "rule",
+            "mixed-port": 7890,
+            "allow-lan": true
+        }),
+        template_mode: TemplateMode::Reuse,
+        script: DEFAULT_OUTBOUND_SCRIPT.into(),
+        node_filter: None,
+        node_filters: Some(vec![NodeFilter {
+            enabled: true,
+            mode: "exclude".into(),
+            pattern: "剩余流量|套餐到期|过期时间|官网|重置|到期|Traffic|Expire|Reset|距离下次".into(),
+            ignore_case: true,
+        }]),
+        created_at: now.to_owned(),
+        updated_at: now.to_owned(),
+    }
+}
+
+/// Keeps the built-in `"default"` outbound subscription in sync with imported sources
+/// so normal users immediately have a ready-to-use local & shareable `/sub/default`.
+async fn sync_default_profile(a: &App, added_ids: &[String]) -> Result<Option<Profile>> {
+    let subs: Vec<Subscription> = db::list(&a.db, "subscription").await?;
+    if subs.is_empty() {
+        return Ok(None);
+    }
+    let valid_ids: std::collections::HashSet<String> = subs.iter().map(|s| s.id.clone()).collect();
+    let now: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+        .fetch_one(&a.db)
+        .await?;
+
+    let mut profile = match db::get::<Profile>(&a.db, "profile", DEFAULT_PROFILE_ID).await {
+        Ok(mut existing) => {
+            existing.subscription_ids.retain(|id| valid_ids.contains(id));
+            for id in added_ids {
+                if valid_ids.contains(id)
+                    && !existing.subscription_ids.contains(id)
+                    && existing.subscription_ids.len() < 32
+                {
+                    existing.subscription_ids.push(id.clone());
+                }
+            }
+            if existing.subscription_ids.is_empty() {
+                existing.subscription_ids = subs.iter().take(32).map(|s| s.id.clone()).collect();
+            }
+            existing.updated_at = now;
+            existing
+        }
+        Err(e) if e.0 == StatusCode::NOT_FOUND => {
+            let ids: Vec<String> = subs.iter().take(32).map(|s| s.id.clone()).collect();
+            build_default_profile(ids, &now)
+        }
+        Err(e) => return Err(e),
+    };
+
+    if profile.subscription_ids.is_empty() {
+        return Ok(None);
+    }
+    profile.node_filter = None;
+    let _guard = a.mutations.lock().await;
+    db::put(&a.db, "profile", DEFAULT_PROFILE_ID, &profile, false).await?;
+    Ok(Some(profile))
+}
+
+fn slug_id_from_url(raw_url: &str, used: &std::collections::HashSet<String>) -> String {
+    let base = url::Url::parse(raw_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "sub".into());
+    let mut cleaned: String = base
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    while cleaned.contains("--") {
+        cleaned = cleaned.replace("--", "-");
+    }
+    let cleaned = cleaned.trim_matches('-');
+    let prefix = if cleaned.is_empty() {
+        "sub".to_owned()
+    } else {
+        cleaned.chars().take(24).collect::<String>()
+    };
+    if !used.contains(&prefix) && id_valid(&prefix).is_ok() {
+        return prefix;
+    }
+    for n in 2..=999 {
+        let suffix = format!("-{n}");
+        let max_head = 32 - suffix.len();
+        let candidate = format!("{}{}", prefix.chars().take(max_head).collect::<String>(), suffix);
+        if !used.contains(&candidate) && id_valid(&candidate).is_ok() {
+            return candidate;
+        }
+    }
+    format!("sub-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub struct QuickImportRequest {
+    #[serde(default)]
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+}
+
+#[derive(Serialize)]
+pub struct QuickImportFailed {
+    pub url: String,
+    pub error: String,
+}
+
+#[derive(Serialize)]
+pub struct QuickImportResponse {
+    pub imported: Vec<Subscription>,
+    pub refreshed: Vec<Subscription>,
+    pub failed: Vec<QuickImportFailed>,
+    pub default_profile: Option<Profile>,
+    pub vpn: crate::vpn::Snapshot,
+}
+
+pub async fn quick_import_subscriptions(
+    State(a): State<App>,
+    Json(req): Json<QuickImportRequest>,
+) -> Result<Json<QuickImportResponse>> {
+    let mut raw_urls: Vec<String> = Vec::new();
+    for u in req.urls {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            raw_urls.push(trimmed.to_owned());
+        }
+    }
+    if let Some(text) = req.text {
+        for token in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+            let trimmed = token.trim();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                raw_urls.push(trimmed.to_owned());
+            }
+        }
+    }
+    let mut seen_urls = std::collections::HashSet::new();
+    raw_urls.retain(|u| seen_urls.insert(u.clone()));
+    if raw_urls.is_empty() {
+        return Err(Error::bad(
+            "NO_URLS",
+            "请粘贴至少一条以 http:// 或 https:// 开头的订阅链接",
+        ));
+    }
+
+    let existing: Vec<Subscription> = db::list(&a.db, "subscription").await?;
+    let mut used_ids: std::collections::HashSet<String> =
+        existing.iter().map(|s| s.id.clone()).collect();
+    if let Ok(trash_rows) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM record_trash WHERE kind='subscription'",
+    )
+    .fetch_all(&a.db)
+    .await
+    {
+        used_ids.extend(trash_rows);
+    }
+
+    let mut imported = Vec::new();
+    let mut refreshed = Vec::new();
+    let mut failed = Vec::new();
+    let mut added_ids = Vec::new();
+
+    for url in raw_urls {
+        if let Some(found) = existing.iter().find(|s| s.url == url) {
+            match write_subscription(
+                &a,
+                SubscriptionBody {
+                    id: found.id.clone(),
+                    url: url.clone(),
+                    auto_update_hours: Some(if found.auto_update_hours == 0 {
+                        6
+                    } else {
+                        found.auto_update_hours
+                    }),
+                    keep_proxy_groups: Some(found.keep_proxy_groups),
+                },
+                false,
+            )
+            .await
+            {
+                Ok(Json(sub)) => {
+                    added_ids.push(sub.id.clone());
+                    refreshed.push(sub);
+                }
+                Err(e) => failed.push(QuickImportFailed { url, error: e.2 }),
+            }
+        } else {
+            let id = slug_id_from_url(&url, &used_ids);
+            used_ids.insert(id.clone());
+            match write_subscription(
+                &a,
+                SubscriptionBody {
+                    id,
+                    url: url.clone(),
+                    auto_update_hours: Some(6),
+                    keep_proxy_groups: Some(false),
+                },
+                true,
+            )
+            .await
+            {
+                Ok(Json(sub)) => {
+                    added_ids.push(sub.id.clone());
+                    imported.push(sub);
+                }
+                Err(e) => failed.push(QuickImportFailed { url, error: e.2 }),
+            }
+        }
+    }
+
+    let default_profile = sync_default_profile(&a, &added_ids).await?;
+
+    if req.auto_start && default_profile.is_some() {
+        let sel = crate::vpn::Selection {
+            kind: "profile".into(),
+            id: DEFAULT_PROFILE_ID.into(),
+            profile: None,
+            tun: false,
+        };
+        let _ = crate::vpn::start(State(a.clone()), Json(sel)).await;
+    }
+
+    let vpn = a.vpn.snapshot().await;
+    Ok(Json(QuickImportResponse {
+        imported,
+        refreshed,
+        failed,
+        default_profile,
+        vpn,
+    }))
+}
+
 pub async fn create_subscription(
     State(a): State<App>,
     Json(b): Json<SubscriptionBody>,
 ) -> Result<(StatusCode, Json<Subscription>)> {
-    Ok((StatusCode::CREATED, write_subscription(&a, b, true).await?))
+    let created = write_subscription(&a, b, true).await?;
+    let _ = sync_default_profile(&a, &[created.0.id.clone()]).await;
+    Ok((StatusCode::CREATED, created))
 }
 pub async fn update_subscription(
     State(a): State<App>,
@@ -348,6 +641,27 @@ pub async fn delete_subscription(
 ) -> Result<StatusCode> {
     let _guard = a.mutations.lock().await;
     let mut tx = a.db.begin().await?;
+    // Auto-unlink from the built-in `"default"` aggregation profile so users can
+    // freely remove subscriptions without hitting a confusing dependency error.
+    if let Ok(row) = sqlx::query_scalar::<_, String>(
+        "SELECT data FROM records WHERE kind='profile' AND id=?",
+    )
+    .bind(DEFAULT_PROFILE_ID)
+    .fetch_one(&mut *tx)
+    .await
+        && let Ok(mut def) = serde_json::from_str::<Profile>(&row)
+        && def.subscription_ids.contains(&id)
+    {
+        def.subscription_ids.retain(|s| s != &id);
+        if def.subscription_ids.is_empty() {
+            sqlx::query("DELETE FROM records WHERE kind='profile' AND id=?")
+                .bind(DEFAULT_PROFILE_ID)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            db::put_in(&mut tx, "profile", DEFAULT_PROFILE_ID, &def, false).await?;
+        }
+    }
     crate::operations::trash::soft_delete(&mut tx, "source", &id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

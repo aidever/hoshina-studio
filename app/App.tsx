@@ -9,6 +9,7 @@ import {
 } from "nsh/desktop";
 import { BackHandler, Haptics } from "nsh/mobile";
 import { CoreRuntime } from "hoshina-native";
+import hoshinaAvatar from "./assets/hoshina.png";
 import { api, apiBaseUrl, setApiBaseUrl, type Profile } from "./src/api";
 import { EditorPage } from "./src/pages/EditorPage";
 import { McpPage } from "./src/pages/McpPage";
@@ -46,9 +47,19 @@ const NAV_ITEMS: {
 const REMOTE_URL_KEY = "hoshina.remote_api_url";
 
 // Boot embedded pure-Rust core once at startup before mounting the reactive graph
-const INITIAL_EMBEDDED_URL = CoreRuntime.ensureStarted(null);
-if (INITIAL_EMBEDDED_URL) {
-  setApiBaseUrl(INITIAL_EMBEDDED_URL);
+let INITIAL_EMBEDDED_URL = "";
+let INITIAL_BOOT_ERROR = "";
+try {
+  INITIAL_EMBEDDED_URL = CoreRuntime.ensureStarted(null);
+  if (INITIAL_EMBEDDED_URL) {
+    setApiBaseUrl(INITIAL_EMBEDDED_URL);
+  } else {
+    INITIAL_BOOT_ERROR =
+      CoreRuntime.lastError() ||
+      "内嵌 Rust 核心启动失败，请在设置中检查数据目录或连接远端 hoshina-daemon。";
+  }
+} catch (e: any) {
+  INITIAL_BOOT_ERROR = `内嵌 Rust 核心初始化异常：${e?.message ?? String(e)}`;
 }
 
 const closeToTrayEnabled = signal<boolean>(true);
@@ -83,11 +94,7 @@ function App() {
   const sidebarCollapsed = signal<boolean>(false);
   const editingProfile = signal<Profile | null>(null);
   const embeddedUrl = signal<string>(INITIAL_EMBEDDED_URL);
-  const bootError = signal<string>(
-    INITIAL_EMBEDDED_URL
-      ? ""
-      : "内嵌 Rust 核心启动失败，请在设置中检查数据目录或连接远端 hoshina-daemon。",
-  );
+  const bootError = signal<string>(INITIAL_BOOT_ERROR);
   const trayRunning = signal<boolean>(false);
   const traySysProxy = signal<boolean>(false);
   const trayMode = signal<string>("rule");
@@ -198,7 +205,7 @@ function App() {
       const mode = trayMode();
       try {
         Tray.set({
-          icon: "./assets/hoshina.png",
+          icon: hoshinaAvatar,
           tooltip: running
             ? `Hoshina Studio · 运行中 (${mode.toUpperCase()}${sysProxyOn ? " · 系统代理" : ""})`
             : "Hoshina Studio · 星奈小筑",
@@ -357,7 +364,7 @@ function App() {
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Image
-              src="./assets/hoshina.png"
+              src={hoshinaAvatar}
               style={{ width: 28, height: 28, borderRadius: R.sm }}
             />
             <View>
@@ -492,7 +499,7 @@ function App() {
             {!sidebarCollapsed() ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
                 <Image
-                  src="./assets/hoshina.png"
+                  src={hoshinaAvatar}
                   style={{ width: 28, height: 28, borderRadius: R.sm }}
                 />
                 <View>
@@ -728,24 +735,28 @@ function App() {
   );
 }
 
-mount(() => (
-  <Window
-    id="main"
-    title="星奈小筑 · Hoshina Studio"
-    defaultSize={{ width: 1200, height: 780 }}
-    minSize={{ width: 760, height: 540 }}
-    backdrop="window"
-    titleBar={{ style: "hidden", height: 44 }}
-    closeOnPress={!closeToTrayEnabled()}
-    ref={(w) => {
-      mainWindowRef = w;
-    }}
-    onClosePress={() => {
-      if (closeToTrayEnabled()) {
-        mainWindowRef?.hide();
-      }
-    }}
-  >
-    {App}
-  </Window>
-));
+mount(() =>
+  platform.os === "android" || platform.os === "ios" ? (
+    <App />
+  ) : (
+    <Window
+      id="main"
+      title="星奈小筑 · Hoshina Studio"
+      defaultSize={{ width: 1200, height: 780 }}
+      minSize={{ width: 760, height: 540 }}
+      backdrop="window"
+      titleBar={{ style: "hidden", height: 44 }}
+      closeOnPress={!closeToTrayEnabled()}
+      ref={(w) => {
+        mainWindowRef = w;
+      }}
+      onClosePress={() => {
+        if (closeToTrayEnabled()) {
+          mainWindowRef?.hide();
+        }
+      }}
+    >
+      {App}
+    </Window>
+  ),
+);

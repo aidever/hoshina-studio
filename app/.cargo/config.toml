@@ -6,3 +6,7 @@ debug = 0
 strip = "symbols"
 opt-level = "s"
 codegen-units = 16
+
+[env]
+BORING_BSSL_RUST_CPPLIB_aarch64_linux_android = "c++_static"
+CXXSTDLIB_aarch64_linux_android = "c++_static"

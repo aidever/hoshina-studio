@@ -109,6 +109,8 @@ jobs:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+          BORING_BSSL_RUST_CPPLIB_aarch64_linux_android: c++_static
+          CXXSTDLIB_aarch64_linux_android: c++_static
         run: |
           nsh component add android
           CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$PWD/../cmake/android-arm64.cmake" \

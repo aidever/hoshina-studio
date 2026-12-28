@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "build": 1,
   "singleInstance": true,
+  "android": {
+    "usesCleartextTraffic": true
+  },
   "dependencies": {
     "hoshina-native": {
       "path": "ext/hoshina-native"

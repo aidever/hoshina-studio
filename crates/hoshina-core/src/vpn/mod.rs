@@ -1143,6 +1143,311 @@ pub async fn failover_switch(
     Ok(Json(a.vpn.failover.status(&cfg).await))
 }
 
+// ---------------------------------------------------------------------------
+// Zero-Config Home-Tunnel Pairing (`hoshina-pair://v1/...`)
+// ---------------------------------------------------------------------------
+
+const PAIR_PREFIX: &str = "hoshina-pair://v1/";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HomePairBundle {
+    pub network_name: String,
+    pub network_secret: String,
+    pub target_ip: String,
+    pub bridge_port: u16,
+    pub bridge_cipher: String,
+    pub bridge_password: String,
+    #[serde(default)]
+    pub public_peers: Vec<String>,
+    #[serde(default)]
+    pub nfrp_target: Option<String>,
+}
+
+pub fn encode_pair_code(bundle: &HomePairBundle) -> Result<String> {
+    use base64::Engine as _;
+    let json = serde_json::to_vec(bundle)
+        .map_err(|e| Error::bad("PAIR_ENCODE_FAILED", format!("编码配对码失败：{e}")))?;
+    Ok(format!(
+        "{PAIR_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
+    ))
+}
+
+pub fn decode_pair_code(raw: &str) -> Result<HomePairBundle> {
+    use base64::Engine as _;
+    let trimmed = raw.trim();
+    let payload = trimmed
+        .strip_prefix(PAIR_PREFIX)
+        .ok_or_else(|| Error::bad("PAIR_INVALID", "配对码格式无效，需以 hoshina-pair://v1/ 开头"))?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim())
+        .map_err(|_| Error::bad("PAIR_INVALID", "配对码解码失败，请确认是否复制完整"))?;
+    let bundle: HomePairBundle = serde_json::from_slice(&bytes)
+        .map_err(|_| Error::bad("PAIR_INVALID", "配对码内容损坏，请在家里设备重新复制"))?;
+    if bundle.network_name.trim().is_empty() || bundle.network_secret.trim().len() < 4 {
+        return Err(Error::bad("PAIR_INVALID", "配对码缺少有效的网络凭证"));
+    }
+    Ok(bundle)
+}
+
+/// Parses a single-line NFrp fallback string such as:
+/// - `frp://my-token@frp.example.com:7000/18388`
+/// - `frp://frp.example.com:7000`
+/// - `frp.example.com:18388`
+pub fn parse_frp_uri(raw: &str, local_port: u16) -> Result<nfrp::NfrpConfig> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::bad("NFRP_INVALID_URI", "FRP 地址为空"));
+    }
+    let normalized = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("frp://{trimmed}")
+    };
+    let parsed = url::Url::parse(&normalized)
+        .map_err(|_| Error::bad("NFRP_INVALID_URI", "FRP 地址格式无效，示例：frp://token@frp.example.com:7000/18388"))?;
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| Error::bad("NFRP_INVALID_URI", "缺少 FRP 服务器域名或 IP"))?
+        .to_owned();
+    let server_port = parsed.port().unwrap_or(7000);
+    let token = if !parsed.username().is_empty() {
+        parsed.username().to_owned()
+    } else {
+        parsed.password().unwrap_or("").to_owned()
+    };
+    let path_port = parsed
+        .path()
+        .trim_matches('/')
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p > 0);
+    let remote_port = path_port.unwrap_or(local_port.max(18388));
+    Ok(nfrp::NfrpConfig {
+        enabled: true,
+        auto_start: true,
+        server_addr: host,
+        server_port,
+        token,
+        wire_version: "v1".into(),
+        proxy_name: "hoshina-home-fallback".into(),
+        remote_port,
+        local_port,
+        client_id: "hoshina-frpc".into(),
+    })
+}
+
+fn bundle_from_configs(p2p_cfg: &p2p::P2pConfig, nfrp_cfg: &nfrp::NfrpConfig) -> HomePairBundle {
+    let nfrp_target = if !nfrp_cfg.server_addr.trim().is_empty() && nfrp_cfg.remote_port > 0 {
+        Some(format!("{}:{}", nfrp_cfg.server_addr.trim(), nfrp_cfg.remote_port))
+    } else {
+        None
+    };
+    HomePairBundle {
+        network_name: p2p_cfg.network_name.clone(),
+        network_secret: p2p_cfg.network_secret.clone(),
+        target_ip: if p2p_cfg.role == "exit_node" {
+            p2p_cfg.ipv4_only().to_owned()
+        } else {
+            p2p_cfg.target_virtual_ip.clone()
+        },
+        bridge_port: p2p_cfg.bridge_port,
+        bridge_cipher: p2p_cfg.bridge_cipher.clone(),
+        bridge_password: p2p_cfg.bridge_password.clone(),
+        public_peers: p2p_cfg.public_peers.clone(),
+        nfrp_target,
+    }
+}
+
+#[derive(Serialize)]
+pub struct TunnelPairInfo {
+    pub enabled: bool,
+    pub role: String,
+    pub pair_code: String,
+    pub p2p_status: p2p::P2pStatus,
+    pub nfrp_status: nfrp::NfrpStatus,
+    pub failover_status: failover::FailoverStatus,
+    pub clash_snippet: p2p::ClientConfigResponse,
+}
+
+pub async fn tunnel_pair_code(State(a): State<App>) -> Result<Json<TunnelPairInfo>> {
+    let prefs = db::get::<Preferences>(&a.db, PREFS_KIND, PREFS_ID)
+        .await
+        .unwrap_or_default();
+    let p2p_cfg = p2p::P2pManager::load_config(&a.db).await?;
+    let nfrp_cfg = nfrp::NfrpManager::load_config(&a.db).await?;
+    let fo_cfg = failover::FailoverManager::load_config(&a.db).await?;
+    let bundle = bundle_from_configs(&p2p_cfg, &nfrp_cfg);
+    let pair_code = encode_pair_code(&bundle)?;
+    let clash_snippet =
+        p2p::P2pManager::build_client_config(&p2p_cfg, &nfrp_cfg.server_addr, nfrp_cfg.remote_port);
+    Ok(Json(TunnelPairInfo {
+        enabled: prefs.enable_tunnel_suite,
+        role: p2p_cfg.role.clone(),
+        pair_code,
+        p2p_status: a.vpn.p2p.status(&p2p_cfg).await,
+        nfrp_status: a.vpn.nfrp.status(&nfrp_cfg).await,
+        failover_status: a.vpn.failover.status(&fo_cfg).await,
+        clash_snippet,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct TunnelHostReq {
+    #[serde(default)]
+    pub nfrp_uri: Option<String>,
+    #[serde(default)]
+    pub start_now: Option<bool>,
+}
+
+pub async fn tunnel_host(
+    State(a): State<App>,
+    Json(req): Json<TunnelHostReq>,
+) -> Result<Json<TunnelPairInfo>> {
+    let mut prefs = db::get::<Preferences>(&a.db, PREFS_KIND, PREFS_ID)
+        .await
+        .unwrap_or_default();
+    prefs.enable_tunnel_suite = true;
+    prefs.enable_bridge = true;
+    db::put(&a.db, PREFS_KIND, PREFS_ID, &prefs, false).await?;
+
+    let mut p2p_cfg = p2p::P2pManager::load_config(&a.db).await?;
+    p2p_cfg.enabled = true;
+    p2p_cfg.auto_start = true;
+    p2p_cfg.role = "exit_node".into();
+    p2p_cfg.virtual_ip = "10.144.144.1".into();
+    p2p_cfg.target_virtual_ip = "10.144.144.1".into();
+    if p2p_cfg.network_name.trim().is_empty() || p2p_cfg.network_secret.trim().len() < 4 {
+        let fresh = p2p::P2pConfig::default();
+        p2p_cfg.network_name = fresh.network_name;
+        p2p_cfg.network_secret = fresh.network_secret;
+        p2p_cfg.bridge_password = fresh.bridge_password;
+    }
+    p2p::P2pManager::save_config(&a.db, &p2p_cfg).await?;
+
+    let mut nfrp_cfg = nfrp::NfrpManager::load_config(&a.db).await?;
+    if let Some(uri) = req.nfrp_uri.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        nfrp_cfg = parse_frp_uri(uri, p2p_cfg.bridge_port)?;
+        nfrp::NfrpManager::save_config(&a.db, &nfrp_cfg).await?;
+    }
+
+    if req.start_now.unwrap_or(true) {
+        if let Err(e) = a.vpn.p2p.start_with(p2p_cfg.clone()).await {
+            a.vpn.log("warn", format!("EasyTier P2P 启动提示：{}", e.2));
+        } else {
+            a.vpn.log("info", "回家通道（内网出口端 EasyTier P2P）已一键启动");
+        }
+        if !nfrp_cfg.server_addr.trim().is_empty() {
+            if let Err(e) = a.vpn.nfrp.start_with(nfrp_cfg.clone()).await {
+                a.vpn.log("warn", format!("NFrp 兜底通道暂未连通：{}", e.2));
+            }
+        }
+    }
+
+    tunnel_pair_code(State(a)).await
+}
+
+#[derive(Deserialize)]
+pub struct TunnelJoinReq {
+    pub pair_code: String,
+    #[serde(default)]
+    pub start_now: Option<bool>,
+}
+
+pub async fn tunnel_join(
+    State(a): State<App>,
+    Json(req): Json<TunnelJoinReq>,
+) -> Result<Json<TunnelPairInfo>> {
+    let bundle = decode_pair_code(&req.pair_code)?;
+
+    let mut prefs = db::get::<Preferences>(&a.db, PREFS_KIND, PREFS_ID)
+        .await
+        .unwrap_or_default();
+    prefs.enable_tunnel_suite = true;
+    db::put(&a.db, PREFS_KIND, PREFS_ID, &prefs, false).await?;
+
+    let client_octet: u8 = (rand::random::<u8>() % 200) + 20;
+    let mut p2p_cfg = p2p::P2pManager::load_config(&a.db).await?;
+    p2p_cfg.enabled = true;
+    p2p_cfg.auto_start = true;
+    p2p_cfg.role = "client".into();
+    p2p_cfg.network_name = bundle.network_name.clone();
+    p2p_cfg.network_secret = bundle.network_secret.clone();
+    p2p_cfg.virtual_ip = format!("10.144.144.{client_octet}");
+    p2p_cfg.target_virtual_ip = bundle.target_ip.clone();
+    p2p_cfg.bridge_port = bundle.bridge_port;
+    p2p_cfg.bridge_cipher = bundle.bridge_cipher.clone();
+    p2p_cfg.bridge_password = bundle.bridge_password.clone();
+    if !bundle.public_peers.is_empty() {
+        p2p_cfg.public_peers = bundle.public_peers.clone();
+    }
+    if p2p_cfg.client_socks5_port == 0 {
+        p2p_cfg.client_socks5_port = 10808;
+    }
+    p2p::P2pManager::save_config(&a.db, &p2p_cfg).await?;
+
+    let mut fo_cfg = failover::FailoverManager::load_config(&a.db).await?;
+    fo_cfg.enabled = true;
+    fo_cfg.auto_start = true;
+    fo_cfg.mode = "auto".into();
+    fo_cfg.p2p_socks5_port = p2p_cfg.client_socks5_port;
+    fo_cfg.p2p_target = format!("{}:{}", bundle.target_ip, bundle.bridge_port);
+    fo_cfg.nfrp_target = bundle.nfrp_target.clone().unwrap_or_default();
+    failover::FailoverManager::save_config(&a.db, &fo_cfg).await?;
+
+    if req.start_now.unwrap_or(true) {
+        if let Err(e) = a.vpn.p2p.start_with(p2p_cfg.clone()).await {
+            a.vpn.log("warn", format!("EasyTier 客户端启动提示：{}", e.2));
+        }
+        if let Err(e) = a.vpn.failover.start_with(fo_cfg.clone()).await {
+            a.vpn.log("warn", format!("智能双通道启动提示：{}", e.2));
+        } else {
+            a.vpn.log("info", "已通过配对码加入回家网络（P2P 优先，NFrp 自动兜底）");
+        }
+    }
+
+    tunnel_pair_code(State(a)).await
+}
+
+pub async fn tunnel_stop_all(State(a): State<App>) -> Result<Json<TunnelPairInfo>> {
+    a.vpn.failover.stop().await;
+    a.vpn.nfrp.stop().await;
+    a.vpn.p2p.stop().await;
+    a.vpn.log("info", "已停止回家通道全部隧道（P2P / NFrp / 智能切换）");
+    tunnel_pair_code(State(a)).await
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_home_pair_code_and_parses_frp_uri() {
+        let bundle = HomePairBundle {
+            network_name: "hoshina-home".into(),
+            network_secret: "secret-123456".into(),
+            target_ip: "10.144.144.1".into(),
+            bridge_port: 18388,
+            bridge_cipher: "aes-128-gcm".into(),
+            bridge_password: "pw".into(),
+            public_peers: vec!["tcp://public.easytier.top:11010".into()],
+            nfrp_target: Some("frp.example.com:18388".into()),
+        };
+        let code = encode_pair_code(&bundle).unwrap();
+        assert!(code.starts_with(PAIR_PREFIX));
+        let decoded = decode_pair_code(&code).unwrap();
+        assert_eq!(decoded, bundle);
+
+        let frp = parse_frp_uri("frp://tok123@frp.example.com:7000/19999", 18388).unwrap();
+        assert_eq!(frp.server_addr, "frp.example.com");
+        assert_eq!(frp.server_port, 7000);
+        assert_eq!(frp.token, "tok123");
+        assert_eq!(frp.remote_port, 19999);
+        assert_eq!(frp.local_port, 18388);
+    }
+}
+
 pub async fn auto_start(a: App) {
     let prefs = db::get::<Preferences>(&a.db, PREFS_KIND, PREFS_ID)
         .await

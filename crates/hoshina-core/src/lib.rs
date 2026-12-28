@@ -119,6 +119,12 @@ pub fn build_router(state: App, enable_cors: bool) -> Router {
             "/api/platform/service-script",
             get(platform::get_service_script),
         )
+        .route("/api/platform/tun/authorize", post(platform::authorize_tun))
+        // Zero-config Home-Tunnel Pairing (`hoshina-pair://v1/...`)
+        .route("/api/vpn/tunnel/pair-code", get(vpn::tunnel_pair_code))
+        .route("/api/vpn/tunnel/host", post(vpn::tunnel_host))
+        .route("/api/vpn/tunnel/join", post(vpn::tunnel_join))
+        .route("/api/vpn/tunnel/stop-all", post(vpn::tunnel_stop_all))
         // EasyTier P2P
         .route(
             "/api/vpn/p2p/config",
@@ -151,6 +157,11 @@ pub fn build_router(state: App, enable_cors: bool) -> Router {
             "/api/subscriptions/quick-import",
             post(api::quick_import_subscriptions),
         )
+        .route(
+            "/api/rules/presets",
+            get(api::get_rule_presets).put(api::save_rule_presets),
+        )
+        .route("/api/daemon/connect-uri", get(api::daemon_connect_uri))
         .route(
             "/api/subscriptions/{id}/refresh",
             post(api::refresh_subscription),

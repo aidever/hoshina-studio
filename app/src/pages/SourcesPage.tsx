@@ -1,14 +1,24 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { api, apiBaseUrl, type Profile, type Settings, type Subscription } from "../api";
+import {
+  api,
+  apiBaseUrl,
+  type Profile,
+  type RulePresets,
+  type Settings,
+  type Subscription,
+} from "../api";
 import {
   ActionButton,
   Badge,
   CopyButton,
+  DisclosureSection,
   GroupSection,
   Hairline,
+  NativeSwitch,
   Notice,
   PageHeader,
+  SettingRow,
 } from "../components/Ui";
 import { formatBytes, MONO_FONT, pal, R, S } from "../theme";
 
@@ -20,6 +30,7 @@ export function SourcesPage(props: {
   const items = signal<Subscription[]>([]);
   const defaultProfile = signal<Profile | null>(null);
   const settings = signal<Settings | null>(null);
+  const presets = signal<RulePresets | null>(null);
   const pasteText = signal("");
   const previewNodes = signal<{ name: string; nodes: any[] } | null>(null);
   const busy = signal(false);
@@ -27,14 +38,16 @@ export function SourcesPage(props: {
 
   async function load() {
     try {
-      const [subs, profs, s] = await Promise.all([
+      const [subs, profs, s, rp] = await Promise.all([
         api.listSources(),
         api.listProfiles().catch(() => [] as Profile[]),
         api.getSettings().catch(() => null),
+        api.getRulePresets().catch(() => null),
       ]);
       items.set(subs);
       defaultProfile.set(profs.find((x) => x.id === "default") ?? profs[0] ?? null);
       if (s) settings.set(s);
+      if (rp) presets.set(rp);
     } catch (e: any) {
       notice.set({ text: e?.message ?? "加载订阅失败", tone: "err" });
     }
@@ -52,6 +65,20 @@ export function SourcesPage(props: {
       ? `?token=${encodeURIComponent(prof.subscription_token)}`
       : "";
     return `${base}/sub/${encodeURIComponent(prof.id)}${tokenPart}`;
+  }
+
+  async function updatePreset(patch: Partial<RulePresets>) {
+    const cur = presets();
+    if (!cur) return;
+    const next: RulePresets = { ...cur, ...patch };
+    presets.set(next);
+    try {
+      const saved = await api.saveRulePresets(next);
+      presets.set(saved);
+      notice.set({ text: "分流与分组规则已自动更新并生效", tone: "ok" });
+    } catch (e: any) {
+      notice.set({ text: e?.message ?? "更新规则偏好失败", tone: "err" });
+    }
   }
 
   async function quickImport() {
@@ -203,7 +230,7 @@ export function SourcesPage(props: {
         {defaultProfile() ? (
           <GroupSection
             title="我的默认对外订阅（自带）"
-            subtitle="已自动聚合全部订阅并内置国内直连、自动测速与垃圾节点过滤，可直接复制到其他设备导入"
+            subtitle="自动聚合全部订阅并按下方开关生成分流与地区分组，可直接复制到其他设备导入"
             right={
               <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
                 <Badge dot label={`${items().length} 个来源`} tone="ok" />
@@ -228,13 +255,6 @@ export function SourcesPage(props: {
                 disabled={busy()}
                 onPress={useDefaultNow}
               />
-              {props.onOpenEditor ? (
-                <ActionButton
-                  label="自定义规则"
-                  variant="ghost"
-                  onPress={() => props.onOpenEditor?.(defaultProfile())}
-                />
-              ) : null}
               {props.onOpenPublications ? (
                 <ActionButton
                   label="管理多个对外订阅"
@@ -246,7 +266,109 @@ export function SourcesPage(props: {
           </GroupSection>
         ) : null}
 
-        {/* 3. Imported Subscriptions Grouped List */}
+        {/* 3. Visual Rule & Grouping Toggles (ZERO JS/JSON hand-writing!) */}
+        {presets() ? (
+          <DisclosureSection
+            title="智能分流与分组偏好"
+            subtitle="直接开关即可自动合成规则，无需手写 JS 脚本或 JSON 模板"
+            badge={<Badge label="可视化配置" tone="info" />}
+          >
+            <View style={{ backgroundColor: pal().bgCanvas, borderRadius: R.md, overflow: "hidden" }}>
+              <SettingRow
+                label="自动测速选最快（⚡ 自动选择）"
+                hint="每隔 5 分钟自动挑选延迟最低的可用节点"
+                divider
+                control={
+                  <NativeSwitch
+                    label="自动测速选最快"
+                    checked={presets()!.auto_speedtest}
+                    onChange={(v) => updatePreset({ auto_speedtest: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="自动按地区分组（港 / 日 / 新 / 台 / 美）"
+                hint="按节点名自动归类为地区测速组"
+                divider
+                control={
+                  <NativeSwitch
+                    label="自动按地区分组"
+                    checked={presets()!.region_groups}
+                    onChange={(v) => updatePreset({ region_groups: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="AI 服务与流媒体独立分流"
+                hint="为 ChatGPT / Claude / Gemini 与 YouTube / Netflix 生成独立策略组"
+                divider
+                control={
+                  <NativeSwitch
+                    label="AI 与流媒体独立分流"
+                    checked={presets()!.ai_media_groups}
+                    onChange={(v) => updatePreset({ ai_media_groups: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="国内常用网站直连"
+                hint="微信、支付宝、淘宝、B站等国内域名不绕代理"
+                divider
+                control={
+                  <NativeSwitch
+                    label="国内常用网站直连"
+                    checked={presets()!.china_direct}
+                    onChange={(v) => updatePreset({ china_direct: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="局域网与私有地址直连"
+                hint="访问路由器、NAS 与公司内网不走代理"
+                divider
+                control={
+                  <NativeSwitch
+                    label="局域网直连"
+                    checked={presets()!.lan_direct}
+                    onChange={(v) => updatePreset({ lan_direct: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="自动过滤流量与到期提示节点"
+                hint="屏蔽「剩余流量」「套餐到期」「官网」等无效占位节点"
+                divider
+                control={
+                  <NativeSwitch
+                    label="过滤无效提示节点"
+                    checked={presets()!.filter_info_nodes}
+                    onChange={(v) => updatePreset({ filter_info_nodes: v })}
+                  />
+                }
+              />
+              <SettingRow
+                label="拦截常见广告与追踪域名"
+                control={
+                  <NativeSwitch
+                    label="拦截常见广告"
+                    checked={presets()!.ad_block}
+                    onChange={(v) => updatePreset({ ad_block: v })}
+                  />
+                }
+              />
+            </View>
+            {props.onOpenEditor && defaultProfile() ? (
+              <ActionButton
+                label="编辑底层脚本源码（进阶）"
+                variant="ghost"
+                small
+                onPress={() => props.onOpenEditor?.(defaultProfile())}
+              />
+            ) : null}
+          </DisclosureSection>
+        ) : null}
+
+        {/* 4. Imported Subscriptions Grouped List */}
         <GroupSection title={`已导入订阅（${items().length}）`} padded={false}>
           {items().length === 0 ? (
             <View style={{ padding: S.lg, gap: 4 }}>

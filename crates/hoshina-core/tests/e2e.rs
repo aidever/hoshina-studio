@@ -133,6 +133,81 @@ async fn core_studio_vpn_failover_and_mcp_e2e() {
     assert!(sub_yaml.contains("Tokyo-SS"));
     assert!(sub_yaml.contains("节点选择"));
 
+    // 3c. Visual Rule Presets -> toggle ad_block & region/AI groups, verify /sub/default updates automatically!
+    let saved_presets = send_json(
+        &client,
+        reqwest::Method::PUT,
+        &format!("{base}/api/rules/presets"),
+        &json!({
+            "auto_speedtest": true,
+            "filter_info_nodes": true,
+            "region_groups": true,
+            "ai_media_groups": true,
+            "china_direct": true,
+            "lan_direct": true,
+            "ad_block": true
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(saved_presets["ad_block"], true);
+    let sub_yaml2 = client
+        .get(format!("{base}/sub/default"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(sub_yaml2.contains("日本节点"));
+    assert!(sub_yaml2.contains("AI 服务"));
+    assert!(sub_yaml2.contains("doubleclick.net,REJECT"));
+
+    // 3d. Zero-config Home-Tunnel Pairing (`hoshina-pair://v1/...`) & Daemon Connect URI
+    let host_pair = send_json(
+        &client,
+        reqwest::Method::POST,
+        &format!("{base}/api/vpn/tunnel/host"),
+        &json!({
+            "nfrp_uri": "frp://secret@frp.example.com:7000/18388",
+            "start_now": false
+        }),
+        None,
+    )
+    .await;
+    let pair_code = host_pair["pair_code"].as_str().unwrap().to_owned();
+    assert!(pair_code.starts_with("hoshina-pair://v1/"));
+    let joined_pair = send_json(
+        &client,
+        reqwest::Method::POST,
+        &format!("{base}/api/vpn/tunnel/join"),
+        &json!({
+            "pair_code": pair_code,
+            "start_now": false
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(joined_pair["role"], "client");
+    let daemon_uri = get_json(&client, &format!("{base}/api/daemon/connect-uri")).await;
+    assert!(daemon_uri["connect_uri"].as_str().unwrap().starts_with("hoshina-daemon://"));
+    // Turn tunnel suite back off so subsequent default-off assertions in this test remain intact
+    let _ = send_json(
+        &client,
+        reqwest::Method::PUT,
+        &format!("{base}/api/vpn/preferences"),
+        &json!({
+            "auto_start": false,
+            "mixed_port": 7890,
+            "allow_lan": true,
+            "enable_tunnel_suite": false,
+            "enable_bridge": false,
+            "allow_inbound_loopback": false
+        }),
+        None,
+    )
+    .await;
+
     // 4. Create publication profile & run Boa JS transform in-process
     let profile_payload = json!({
         "id": "home-main",

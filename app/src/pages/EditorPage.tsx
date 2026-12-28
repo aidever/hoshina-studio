@@ -4,6 +4,7 @@ import {
   ActionButton,
   CodeArea,
   CopyButton,
+  DisclosureSection,
   GroupSection,
   NativeSwitch,
   Notice,
@@ -13,12 +14,25 @@ import {
   TextField,
   ToggleChip,
 } from "../components/Ui";
-import { R, S, pal } from "../theme";
+import { pal, R, S } from "../theme";
 
-const DEFAULT_SCRIPT = `function main(config, profileName) {
-  // 在此处自定义代理组与分流规则
+const DEFAULT_SCRIPT = `function main(config) {
   return config;
 }`;
+
+const DEFAULT_FILTER_PATTERN =
+  "剩余流量|套餐到期|过期时间|官网|重置|到期|Traffic|Expire|Reset|距离下次";
+
+function slugFromName(raw: string): string {
+  const ascii = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24);
+  if (ascii) return ascii;
+  return `profile-${Date.now().toString(36).slice(-5)}`;
+}
 
 export function EditorPage(props: {
   initial: Profile | null;
@@ -36,16 +50,18 @@ export function EditorPage(props: {
     JSON.stringify(props.initial?.yaml_config ?? { mode: "rule", "mixed-port": 7890 }, null, 2),
   );
   const script = signal(props.initial?.script || DEFAULT_SCRIPT);
-  const filterEnabled = signal(Boolean(props.initial?.node_filters?.[0]?.enabled));
+  const filterInfoNodes = signal(
+    props.initial ? Boolean(props.initial.node_filters?.[0]?.enabled) : true,
+  );
   const filterMode = signal<"exclude" | "include">(
     props.initial?.node_filters?.[0]?.mode === "include" ? "include" : "exclude",
   );
-  const filterPattern = signal(props.initial?.node_filters?.[0]?.pattern ?? "");
+  const filterPattern = signal(
+    props.initial?.node_filters?.[0]?.pattern ?? DEFAULT_FILTER_PATTERN,
+  );
 
   const sources = signal<Subscription[]>([]);
-  const testProfileName = signal("default");
   const previewOutput = signal("");
-  const previewLogs = signal("");
   const previewStats = signal("");
 
   const busy = signal(false);
@@ -54,7 +70,12 @@ export function EditorPage(props: {
   effect(() => {
     api
       .listSources()
-      .then((list) => sources.set(list))
+      .then((list) => {
+        sources.set(list);
+        if (!props.initial && selectedSourceIds().length === 0 && list.length > 0) {
+          selectedSourceIds.set(list.map((x) => x.id));
+        }
+      })
       .catch(() => {});
   });
 
@@ -65,12 +86,14 @@ export function EditorPage(props: {
   }
 
   function buildPayload(): Profile | null {
-    const trimmedId = id().trim();
     const trimmedName = name().trim();
-    if (!trimmedId || !trimmedName) {
-      notice.set({ text: "请填写发布 ID 和显示名称", tone: "err" });
+    if (!trimmedName) {
+      notice.set({ text: "请填写对外订阅名称（例如：家庭共用）", tone: "err" });
       return null;
     }
+    const effectiveId = (id().trim() || slugFromName(trimmedName)).slice(0, 32);
+    if (!id().trim()) id.set(effectiveId);
+
     let parsedConfig: Record<string, unknown>;
     try {
       parsedConfig = JSON.parse(yamlJson());
@@ -82,7 +105,7 @@ export function EditorPage(props: {
       return null;
     }
     const filters: NodeFilter[] =
-      filterEnabled() && filterPattern().trim()
+      filterInfoNodes() && filterPattern().trim()
         ? [
             {
               enabled: true,
@@ -93,7 +116,7 @@ export function EditorPage(props: {
           ]
         : [];
     return {
-      id: trimmedId,
+      id: effectiveId,
       name: trimmedName,
       subscription_ids: selectedSourceIds(),
       yaml_config: parsedConfig,
@@ -115,21 +138,16 @@ export function EditorPage(props: {
         await api.createProfile(payload);
         isEditing.set(true);
       }
-      notice.set({ text: `配置 ${payload.id} 已保存`, tone: "ok" });
+      notice.set({ text: `对外订阅「${payload.name}」已保存`, tone: "ok" });
       if (andTest) {
-        const res = await api.testProfile(
-          payload.id,
-          testProfileName().trim() || "default",
-        );
+        const res = await api.testProfile(payload.id, "default");
         previewOutput.set(JSON.stringify(res.output, null, 2));
-        previewLogs.set(JSON.stringify(res.logs ?? [], null, 2));
         previewStats.set(
-          `生成成功：${res.nodes_count} 个节点` +
-            (res.warnings.length ? ` · 警告: ${res.warnings.join("; ")}` : ""),
+          `输出 ${res.nodes_count} 个节点${res.warnings?.length ? ` · ${res.warnings.length} 条提示` : ""}`,
         );
       }
     } catch (e: any) {
-      notice.set({ text: e?.message ?? "保存或试算失败", tone: "err" });
+      notice.set({ text: e?.message ?? "保存失败", tone: "err" });
     } finally {
       busy.set(false);
     }
@@ -137,21 +155,15 @@ export function EditorPage(props: {
 
   return (
     <Scroll style={{ flex: 1 }}>
-      <View style={{ padding: S.lg, gap: S.md, maxWidth: 1080 }}>
+      <View style={{ padding: S.lg, gap: S.md, maxWidth: 880 }}>
         <PageHeader
-          title={isEditing() ? `配置编辑器：${id()}` : "新建发布配置"}
-          subtitle="组合外部来源、模板策略与进程内 Boa JS 脚本，并即时试算输出"
+          title={isEditing() ? `编辑对外订阅 · ${name() || id()}` : "新建对外订阅"}
+          subtitle="勾选要合并的订阅来源即可生成独立分享链接，底层脚本与 JSON 为可选项"
           right={
             <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
-              <ActionButton label="返回列表" variant="ghost" onPress={props.onBack} />
+              <ActionButton label="返回" variant="ghost" onPress={props.onBack} />
               <ActionButton
-                label="仅保存"
-                variant="secondary"
-                disabled={busy()}
-                onPress={() => save(false)}
-              />
-              <ActionButton
-                label="保存并试算"
+                label="保存并预览"
                 variant="primary"
                 disabled={busy()}
                 onPress={() => save(true)}
@@ -162,90 +174,78 @@ export function EditorPage(props: {
 
         {notice() ? <Notice text={notice()!.text} tone={notice()!.tone} /> : null}
 
-        <GroupSection title="基础信息与来源组合">
-          <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
-            <TextField
-              label="发布 ID（不可重复）"
-              value={id()}
-              placeholder="home-main"
-              onChange={(v) => {
-                if (!isEditing()) id.set(v);
-              }}
-            />
-            <TextField
-              label="发布名称"
-              value={name()}
-              placeholder="家用主力订阅"
-              onChange={(v) => name.set(v)}
-            />
-            <TextField
-              label="独立订阅 Token（可选）"
-              value={token()}
-              masked
-              placeholder="留空则使用全局配置"
-              onChange={(v) => token.set(v)}
-            />
-          </View>
-
-          <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12, fontWeight: "500", color: pal().textSecondary }}>
-              合并外部来源（可多选）
+        <GroupSection title="名称与来源">
+          <TextField
+            label="显示名称"
+            value={name()}
+            placeholder="例如：公司办公 / 家人专用"
+            onChange={(v) => name.set(v)}
+          />
+          <View style={{ gap: S.xs }}>
+            <Text style={{ fontSize: 12, fontWeight: "600", color: pal().textSecondary }}>
+              合并的订阅来源（已选 {selectedSourceIds().length} 个）
             </Text>
-            <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
-              {sources().length === 0 ? (
-                <Text style={{ fontSize: 12, color: pal().textTertiary }}>
-                  暂无外部来源（也可空来源生成纯规则模板）
-                </Text>
-              ) : (
-                sources().map((s) => (
+            {sources().length === 0 ? (
+              <Text style={{ fontSize: 13, color: pal().textTertiary }}>
+                尚未导入订阅，请先在「订阅」页粘贴链接导入。
+              </Text>
+            ) : (
+              <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap" }}>
+                {sources().map((s) => (
                   <ToggleChip
                     label={`${s.name} (${s.nodes_count})`}
                     checked={selectedSourceIds().includes(s.id)}
                     onToggle={() => toggleSource(s.id)}
                   />
-                ))
-              )}
-            </View>
+                ))}
+              </View>
+            )}
           </View>
-
-          <View
-            style={{
-              backgroundColor: pal().bgCanvas,
-              borderRadius: R.md,
-              overflow: "hidden",
-            }}
-          >
+          <View style={{ backgroundColor: pal().bgCanvas, borderRadius: R.md, overflow: "hidden" }}>
             <SettingRow
-              label="模板合并模式"
-              hint="决定当前配置如何继承全局基础模板"
-              divider
-              control={
-                <SegmentedControl<"reuse" | "merge" | "independent">
-                  compact
-                  items={[
-                    { id: "reuse", label: "复用底稿" },
-                    { id: "merge", label: "底稿+叠加" },
-                    { id: "independent", label: "完全独立" },
-                  ]}
-                  value={templateMode()}
-                  onChange={(m) => templateMode.set(m)}
-                />
-              }
-            />
-            <SettingRow
-              label="节点正则前置过滤"
-              hint="在运行脚本前按名称过滤冗余节点（如流量/到期提示）"
+              label="自动过滤流量与到期提示节点"
+              hint="屏蔽「剩余流量」「套餐到期」「官网」等占位节点"
               control={
                 <NativeSwitch
-                  label="启用节点正则过滤"
-                  checked={filterEnabled()}
-                  onChange={(v) => filterEnabled.set(v)}
+                  label="过滤提示节点"
+                  checked={filterInfoNodes()}
+                  onChange={(v) => filterInfoNodes.set(v)}
                 />
               }
             />
           </View>
+        </GroupSection>
 
-          {filterEnabled() ? (
+        {/* Progressive disclosure: Raw ID / token / regex / JS / JSON only for code-level tweaking */}
+        <DisclosureSection
+          title="查看 / 编辑底层源码与自定义参数（进阶）"
+          subtitle="仅在需要手写 Boa JS 脚本、自定义路径 ID 或访问令牌时展开"
+        >
+          <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap" }}>
+            <TextField
+              label="自定义路径 ID（留空自动生成）"
+              value={id()}
+              placeholder="自动生成"
+              onChange={(v) => id.set(v)}
+            />
+            <TextField
+              label="订阅访问令牌（可选）"
+              value={token()}
+              placeholder="留空不设密码"
+              onChange={(v) => token.set(v)}
+            />
+          </View>
+          <SegmentedControl<"reuse" | "merge" | "independent">
+            compact
+            items={[
+              { id: "reuse", label: "复用默认底稿" },
+              { id: "merge", label: "合并覆盖" },
+              { id: "independent", label: "独立底稿" },
+            ]}
+            value={templateMode()}
+            onChange={(m) => templateMode.set(m)}
+          />
+          {filterInfoNodes() ? (
             <View style={{ flexDirection: "row", gap: S.sm, flexWrap: "wrap", alignItems: "flex-end" }}>
               <SegmentedControl<"exclude" | "include">
                 compact
@@ -257,63 +257,35 @@ export function EditorPage(props: {
                 onChange={(m) => filterMode.set(m)}
               />
               <TextField
-                label="过滤正则表达式"
+                label="节点过滤正则"
                 value={filterPattern()}
-                placeholder="剩余流量|过期时间|官网"
                 onChange={(v) => filterPattern.set(v)}
               />
             </View>
           ) : null}
-        </GroupSection>
-
-        <GroupSection
-          title="模板覆写与 JavaScript 脚本"
-          subtitle="进程内 Boa JS 沙箱执行（2 秒超时 + 25 万次循环保护）"
-        >
           <CodeArea
-            label="模板覆写（JSON 对象）"
-            value={yamlJson()}
-            height={136}
-            onChange={(v) => yamlJson.set(v)}
-          />
-          <CodeArea
-            label="JavaScript 脚本（必须导出 function main(config, profileName)）"
+            label="自定义规则脚本（Boa JavaScript）"
             value={script()}
-            height={186}
+            height={170}
             onChange={(v) => script.set(v)}
           />
-        </GroupSection>
+          <CodeArea
+            label="底稿 JSON 覆盖"
+            value={yamlJson()}
+            height={130}
+            onChange={(v) => yamlJson.set(v)}
+          />
+        </DisclosureSection>
 
-        <GroupSection
-          title="试算与输出预览"
-          subtitle={previewStats() || "点击「保存并试算」即时验证生成的配置与控制台日志"}
-          right={
-            previewOutput() ? (
-              <CopyButton text={previewOutput()} label="复制输出 JSON" small />
-            ) : undefined
-          }
-        >
-          <View style={{ flexDirection: "row", gap: S.sm, alignItems: "flex-end", flexWrap: "wrap" }}>
-            <TextField
-              label="运行时 profile 参数"
-              value={testProfileName()}
-              placeholder="default"
-              onChange={(v) => testProfileName.set(v)}
-            />
-            <ActionButton
-              label="运行试算"
-              variant="primary"
-              disabled={busy()}
-              onPress={() => save(true)}
-            />
-          </View>
-          {previewOutput() ? (
-            <>
-              <CodeArea label="生成结果" value={previewOutput()} readonly height={220} />
-              <CodeArea label="脚本控制台日志" value={previewLogs()} readonly height={90} />
-            </>
-          ) : null}
-        </GroupSection>
+        {previewOutput() ? (
+          <GroupSection
+            title="预览结果"
+            subtitle={previewStats()}
+            right={<CopyButton text={previewOutput()} label="复制输出" small />}
+          >
+            <CodeArea label="合成结果 JSON" value={previewOutput()} readonly height={200} />
+          </GroupSection>
+        ) : null}
       </View>
     </Scroll>
   );

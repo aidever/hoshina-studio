@@ -306,3 +306,15 @@ pub async fn save_android_config(
 pub async fn get_service_script(State(_a): State<App>) -> (StatusCode, Json<service::PrivilegeInfo>) {
     (StatusCode::OK, Json(service::inspect_privileges()))
 }
+
+pub async fn authorize_tun(State(_a): State<App>) -> Json<service::AuthorizeTunResult> {
+    let res = tokio::task::spawn_blocking(service::authorize_tun_one_click)
+        .await
+        .unwrap_or_else(|e| service::AuthorizeTunResult {
+            ok: false,
+            tun_privileged: false,
+            message: format!("提权任务中断：{e}"),
+            fallback_script: None,
+        });
+    Json(res)
+}

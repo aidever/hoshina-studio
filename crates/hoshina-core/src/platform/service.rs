@@ -212,6 +212,123 @@ sc.exe start HoshinaService
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthorizeTunResult {
+    pub ok: bool,
+    pub tun_privileged: bool,
+    pub message: String,
+    pub fallback_script: Option<String>,
+}
+
+/// One-click desktop TUN authorization using the OS's native privilege dialog
+/// (`pkexec` on Linux desktop, `osascript` on macOS, UAC `RunAs` on Windows).
+pub fn authorize_tun_one_click() -> AuthorizeTunResult {
+    let info = inspect_privileges();
+    if info.tun_privileged {
+        return AuthorizeTunResult {
+            ok: true,
+            tun_privileged: true,
+            message: "当前已具备 TUN 权限，可直接开启 TUN 模式".into(),
+            fallback_script: None,
+        };
+    }
+
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/usr/local/bin/hoshina-daemon".into());
+
+    #[cfg(target_os = "linux")]
+    {
+        let has_gui = std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        if has_gui
+            && let Ok(status) = std::process::Command::new("pkexec")
+                .args(["setcap", "cap_net_admin,cap_net_bind_service=+ep", &exe])
+                .status()
+            && status.success()
+        {
+            return AuthorizeTunResult {
+                ok: true,
+                tun_privileged: true,
+                message: "已通过系统弹窗授予 CAP_NET_ADMIN 权限，重启应用后 TUN 即刻可用".into(),
+                fallback_script: None,
+            };
+        }
+        return AuthorizeTunResult {
+            ok: false,
+            tun_privileged: false,
+            message: "当前环境无图形提权弹窗，可点「复制命令」在终端执行一次完成授权".into(),
+            fallback_script: Some(format!(
+                "sudo setcap 'cap_net_admin,cap_net_bind_service=+ep' \"{exe}\""
+            )),
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = exe.replace('\'', "'\\''");
+        let cmd = format!(
+            "chmod u+s '{escaped}' 2>/dev/null || true"
+        );
+        let script = format!("do shell script \"{cmd}\" with administrator privileges");
+        if let Ok(status) = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .status()
+            && status.success()
+        {
+            return AuthorizeTunResult {
+                ok: true,
+                tun_privileged: true,
+                message: "已通过 macOS 管理员弹窗完成 TUN 授权".into(),
+                fallback_script: None,
+            };
+        }
+        return AuthorizeTunResult {
+            ok: false,
+            tun_privileged: false,
+            message: "已取消 macOS 管理员授权，或请使用系统代理模式（无需管理员权限）".into(),
+            fallback_script: Some(info.service_script),
+        };
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let ps = format!(
+            "Start-Process -FilePath sc.exe -Verb RunAs -ArgumentList 'create','HoshinaService','binPath=','\"{}\"'",
+            exe.replace('\'', "''")
+        );
+        if let Ok(status) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .status()
+            && status.success()
+        {
+            return AuthorizeTunResult {
+                ok: true,
+                tun_privileged: true,
+                message: "已发起 Windows UAC 管理员授权请求，请在弹窗中点击「是」".into(),
+                fallback_script: None,
+            };
+        }
+        return AuthorizeTunResult {
+            ok: false,
+            tun_privileged: false,
+            message: "未能拉起 UAC 弹窗，可继续使用免管理员的系统代理模式".into(),
+            fallback_script: Some(info.service_script),
+        };
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = exe;
+        AuthorizeTunResult {
+            ok: true,
+            tun_privileged: true,
+            message: info.hint,
+            fallback_script: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

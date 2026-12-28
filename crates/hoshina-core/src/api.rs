@@ -329,48 +329,322 @@ async fn write_subscription(
     Ok(Json(sub))
 }
 pub const DEFAULT_PROFILE_ID: &str = "default";
+const RULE_PRESETS_KIND: &str = "rule_presets";
+const RULE_PRESETS_ID: &str = "default";
+const INFO_NODE_FILTER_PATTERN: &str =
+    "剩余流量|套餐到期|过期时间|官网|重置|到期|Traffic|Expire|Reset|距离下次";
 
-const DEFAULT_OUTBOUND_SCRIPT: &str = r#"function main(config) {
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RulePresets {
+    pub auto_speedtest: bool,
+    pub filter_info_nodes: bool,
+    pub region_groups: bool,
+    pub ai_media_groups: bool,
+    pub china_direct: bool,
+    pub lan_direct: bool,
+    pub ad_block: bool,
+}
+
+impl Default for RulePresets {
+    fn default() -> Self {
+        Self {
+            auto_speedtest: true,
+            filter_info_nodes: true,
+            region_groups: true,
+            ai_media_groups: true,
+            china_direct: true,
+            lan_direct: true,
+            ad_block: false,
+        }
+    }
+}
+
+pub fn compose_rule_script(p: &RulePresets) -> String {
+    let mut out = String::from(
+        r#"function main(config) {
   var proxies = Array.isArray(config.proxies) ? config.proxies : [];
   var names = [];
   for (var i = 0; i < proxies.length; i++) {
     if (proxies[i] && proxies[i].name) names.push(proxies[i].name);
   }
+  if (names.length === 0) return config;
+  var groups = [];
+  var mainChoices = [];
+"#,
+    );
+
+    if p.auto_speedtest {
+        out.push_str(
+            r#"  mainChoices.push("⚡ 自动选择");
   var autoGroup = {
     name: "⚡ 自动选择",
     type: "url-test",
-    proxies: names.length ? names : ["DIRECT"],
     url: "http://www.gstatic.com/generate_204",
     interval: 300,
-    tolerance: 50
+    tolerance: 50,
+    proxies: names
   };
-  var mainGroup = {
+"#,
+        );
+    }
+
+    if p.region_groups {
+        out.push_str(
+            r#"  var regionSpecs = [
+    { name: "🇭🇰 香港节点", re: /香港|HK|Hong\s*Kong/i },
+    { name: "🇯🇵 日本节点", re: /日本|JP|Japan|Tokyo|Osaka/i },
+    { name: "🇸🇬 新加坡节点", re: /新加坡|狮城|SG|Singapore/i },
+    { name: "🇹🇼 台湾节点", re: /台湾|台灣|TW|Taiwan/i },
+    { name: "🇺🇸 美国节点", re: /美国|美國|US|United\s*States|America/i }
+  ];
+  var regionGroups = [];
+  for (var ri = 0; ri < regionSpecs.length; ri++) {
+    var spec = regionSpecs[ri];
+    var matched = names.filter(function (n) { return spec.re.test(n); });
+    if (matched.length > 0) {
+      mainChoices.push(spec.name);
+      regionGroups.push({
+        name: spec.name,
+        type: "url-test",
+        url: "http://www.gstatic.com/generate_204",
+        interval: 300,
+        tolerance: 50,
+        proxies: matched
+      });
+    }
+  }
+"#,
+        );
+    }
+
+    out.push_str(
+        r#"  var mainGroup = {
     name: "🚀 节点选择",
     type: "select",
-    proxies: ["⚡ 自动选择", "DIRECT"].concat(names)
+    proxies: mainChoices.concat(["DIRECT"]).concat(names)
   };
-  var directGroup = {
+  groups.push(mainGroup);
+"#,
+    );
+
+    if p.auto_speedtest {
+        out.push_str("  groups.push(autoGroup);\n");
+    }
+
+    if p.ai_media_groups {
+        out.push_str(
+            r#"  var aiChoices = ["🚀 节点选择"].concat(mainChoices).concat(names);
+  groups.push({
+    name: "🤖 AI 服务",
+    type: "select",
+    proxies: aiChoices
+  });
+  groups.push({
+    name: "🎬 流媒体",
+    type: "select",
+    proxies: aiChoices
+  });
+"#,
+        );
+    }
+
+    if p.region_groups {
+        out.push_str("  groups = groups.concat(regionGroups);\n");
+    }
+
+    out.push_str(
+        r#"  groups.push({
     name: "🎯 全球直连",
     type: "select",
     proxies: ["DIRECT", "🚀 节点选择"]
-  };
-  config["proxy-groups"] = [mainGroup, autoGroup, directGroup];
-  if (!Array.isArray(config.rules) || config.rules.length === 0) {
-    config.rules = [
-      "DOMAIN-SUFFIX,local,🎯 全球直连",
-      "IP-CIDR,127.0.0.0/8,🎯 全球直连,no-resolve",
-      "IP-CIDR,10.0.0.0/8,🎯 全球直连,no-resolve",
-      "IP-CIDR,172.16.0.0/12,🎯 全球直连,no-resolve",
-      "IP-CIDR,192.168.0.0/16,🎯 全球直连,no-resolve",
-      "IP-CIDR,100.64.0.0/10,🎯 全球直连,no-resolve",
-      "DOMAIN-SUFFIX,cn,🎯 全球直连",
-      "MATCH,🚀 节点选择"
-    ];
-  }
-  return config;
-}"#;
+  });
+  config["proxy-groups"] = groups;
+  var rules = [];
+"#,
+    );
 
-fn build_default_profile(subscription_ids: Vec<String>, now: &str) -> Profile {
+    if p.ad_block {
+        out.push_str(
+            r#"  rules.push(
+    "DOMAIN-SUFFIX,doubleclick.net,REJECT",
+    "DOMAIN-SUFFIX,googlesyndication.com,REJECT",
+    "DOMAIN-SUFFIX,googleadservices.com,REJECT",
+    "DOMAIN-SUFFIX,adservice.google.com,REJECT",
+    "DOMAIN-SUFFIX,umeng.com,REJECT"
+  );
+"#,
+        );
+    }
+
+    if p.lan_direct {
+        out.push_str(
+            r#"  rules.push(
+    "DOMAIN-SUFFIX,local,🎯 全球直连",
+    "DOMAIN-SUFFIX,lan,🎯 全球直连",
+    "IP-CIDR,127.0.0.0/8,🎯 全球直连,no-resolve",
+    "IP-CIDR,10.0.0.0/8,🎯 全球直连,no-resolve",
+    "IP-CIDR,172.16.0.0/12,🎯 全球直连,no-resolve",
+    "IP-CIDR,192.168.0.0/16,🎯 全球直连,no-resolve",
+    "IP-CIDR,100.64.0.0/10,🎯 全球直连,no-resolve"
+  );
+"#,
+        );
+    }
+
+    if p.ai_media_groups {
+        out.push_str(
+            r#"  rules.push(
+    "DOMAIN-SUFFIX,openai.com,🤖 AI 服务",
+    "DOMAIN-SUFFIX,chatgpt.com,🤖 AI 服务",
+    "DOMAIN-SUFFIX,anthropic.com,🤖 AI 服务",
+    "DOMAIN-SUFFIX,claude.ai,🤖 AI 服务",
+    "DOMAIN-SUFFIX,gemini.google.com,🤖 AI 服务",
+    "DOMAIN-SUFFIX,youtube.com,🎬 流媒体",
+    "DOMAIN-SUFFIX,googlevideo.com,🎬 流媒体",
+    "DOMAIN-SUFFIX,netflix.com,🎬 流媒体",
+    "DOMAIN-SUFFIX,disneyplus.com,🎬 流媒体"
+  );
+"#,
+        );
+    }
+
+    if p.china_direct {
+        out.push_str(
+            r#"  rules.push(
+    "DOMAIN-SUFFIX,cn,🎯 全球直连",
+    "DOMAIN-SUFFIX,qq.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,weixin.qq.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,wechat.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,alipay.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,taobao.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,tmall.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,jd.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,baidu.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,bilibili.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,zhihu.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,douyin.com,🎯 全球直连"
+  );
+"#,
+        );
+    }
+
+    out.push_str(
+        r#"  rules.push("MATCH,🚀 节点选择");
+  config.rules = rules;
+  return config;
+}
+"#,
+    );
+    out
+}
+
+fn default_node_filters_for(p: &RulePresets) -> Option<Vec<NodeFilter>> {
+    if p.filter_info_nodes {
+        Some(vec![NodeFilter {
+            enabled: true,
+            mode: "exclude".into(),
+            pattern: INFO_NODE_FILTER_PATTERN.into(),
+            ignore_case: true,
+        }])
+    } else {
+        Some(Vec::new())
+    }
+}
+
+async fn load_rule_presets(pool: &sqlx::SqlitePool) -> RulePresets {
+    db::get::<RulePresets>(pool, RULE_PRESETS_KIND, RULE_PRESETS_ID)
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn get_rule_presets(State(a): State<App>) -> Json<RulePresets> {
+    Json(load_rule_presets(&a.db).await)
+}
+
+pub async fn save_rule_presets(
+    State(a): State<App>,
+    Json(presets): Json<RulePresets>,
+) -> Result<Json<RulePresets>> {
+    db::put(&a.db, RULE_PRESETS_KIND, RULE_PRESETS_ID, &presets, false).await?;
+    if let Ok(mut prof) = db::get::<Profile>(&a.db, "profile", DEFAULT_PROFILE_ID).await {
+        let now: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+            .fetch_one(&a.db)
+            .await?;
+        prof.script = compose_rule_script(&presets);
+        prof.node_filters = default_node_filters_for(&presets);
+        prof.node_filter = None;
+        prof.updated_at = now;
+        let _guard = a.mutations.lock().await;
+        db::put(&a.db, "profile", DEFAULT_PROFILE_ID, &prof, false).await?;
+        drop(_guard);
+
+        let snap = a.vpn.snapshot().await;
+        if snap.state == "running"
+            && snap
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.kind == "profile" && s.id == DEFAULT_PROFILE_ID)
+        {
+            let sel = crate::vpn::Selection {
+                kind: "profile".into(),
+                id: DEFAULT_PROFILE_ID.into(),
+                profile: None,
+                tun: false,
+            };
+            let _ = crate::vpn::start(State(a.clone()), Json(sel)).await;
+        }
+    }
+    Ok(Json(presets))
+}
+
+#[derive(Serialize)]
+pub struct DaemonConnectInfo {
+    pub lan_ip: String,
+    pub base_url: String,
+    pub connect_uri: String,
+    pub default_sub_url: String,
+}
+
+fn detect_lan_ipv4() -> String {
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|sock| {
+            sock.connect("8.8.8.8:80")?;
+            sock.local_addr()
+        })
+        .map(|addr| addr.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+pub async fn daemon_connect_uri(
+    State(a): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<DaemonConnectInfo>> {
+    let settings = db::get::<Settings>(&a.db, "settings", "global")
+        .await
+        .unwrap_or_default();
+    let lan_ip = detect_lan_ipv4();
+    let host_port = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.rsplit_once(':').map(|(_, p)| p.to_owned()))
+        .unwrap_or_else(|| "3001".into());
+    let base_url = if !settings.base_url.trim().is_empty() {
+        settings.base_url.trim().trim_end_matches('/').to_owned()
+    } else {
+        format!("http://{lan_ip}:{host_port}")
+    };
+    let connect_uri = format!("hoshina-daemon://{base_url}");
+    let default_sub_url = format!("{base_url}/sub/{DEFAULT_PROFILE_ID}");
+    Ok(Json(DaemonConnectInfo {
+        lan_ip,
+        base_url,
+        connect_uri,
+        default_sub_url,
+    }))
+}
+
+fn build_default_profile(subscription_ids: Vec<String>, presets: &RulePresets, now: &str) -> Profile {
     Profile {
         overrides: Vec::new(),
         pinned: None,
@@ -384,14 +658,9 @@ fn build_default_profile(subscription_ids: Vec<String>, now: &str) -> Profile {
             "allow-lan": true
         }),
         template_mode: TemplateMode::Reuse,
-        script: DEFAULT_OUTBOUND_SCRIPT.into(),
+        script: compose_rule_script(presets),
         node_filter: None,
-        node_filters: Some(vec![NodeFilter {
-            enabled: true,
-            mode: "exclude".into(),
-            pattern: "剩余流量|套餐到期|过期时间|官网|重置|到期|Traffic|Expire|Reset|距离下次".into(),
-            ignore_case: true,
-        }]),
+        node_filters: default_node_filters_for(presets),
         created_at: now.to_owned(),
         updated_at: now.to_owned(),
     }
@@ -428,7 +697,8 @@ async fn sync_default_profile(a: &App, added_ids: &[String]) -> Result<Option<Pr
         }
         Err(e) if e.0 == StatusCode::NOT_FOUND => {
             let ids: Vec<String> = subs.iter().take(32).map(|s| s.id.clone()).collect();
-            build_default_profile(ids, &now)
+            let presets = load_rule_presets(&a.db).await;
+            build_default_profile(ids, &presets, &now)
         }
         Err(e) => return Err(e),
     };

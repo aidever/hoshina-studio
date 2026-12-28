@@ -330,6 +330,40 @@ export interface QuickImportResponse {
   vpn: VpnSnapshot;
 }
 
+export interface RulePresets {
+  auto_speedtest: boolean;
+  filter_info_nodes: boolean;
+  region_groups: boolean;
+  ai_media_groups: boolean;
+  china_direct: boolean;
+  lan_direct: boolean;
+  ad_block: boolean;
+}
+
+export interface TunnelPairInfo {
+  enabled: boolean;
+  role: string;
+  pair_code: string;
+  p2p_status: P2pStatus;
+  nfrp_status: NfrpStatus;
+  failover_status: FailoverStatus;
+  clash_snippet: P2pClientConfig;
+}
+
+export interface DaemonConnectInfo {
+  lan_ip: string;
+  base_url: string;
+  connect_uri: string;
+  default_sub_url: string;
+}
+
+export interface AuthorizeTunResult {
+  ok: boolean;
+  tun_privileged: boolean;
+  message: string;
+  fallback_script?: string | null;
+}
+
 export interface PrivilegeInfo {
   os: string;
   tun_privileged: boolean;
@@ -442,6 +476,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ mode }),
     }),
+
+  // Zero-Config Home-Tunnel Pairing
+  tunnelPairCode: () => req<TunnelPairInfo>("/api/vpn/tunnel/pair-code"),
+  tunnelHost: (nfrpUri?: string, startNow = true) =>
+    req<TunnelPairInfo>("/api/vpn/tunnel/host", {
+      method: "POST",
+      body: JSON.stringify({
+        nfrp_uri: nfrpUri?.trim() || null,
+        start_now: startNow,
+      }),
+    }),
+  tunnelJoin: (pairCode: string, startNow = true) =>
+    req<TunnelPairInfo>("/api/vpn/tunnel/join", {
+      method: "POST",
+      body: JSON.stringify({ pair_code: pairCode, start_now: startNow }),
+    }),
+  tunnelStopAll: () =>
+    req<TunnelPairInfo>("/api/vpn/tunnel/stop-all", { method: "POST" }),
+
+  // Visual Rule Presets & Daemon Pairing
+  getRulePresets: () => req<RulePresets>("/api/rules/presets"),
+  saveRulePresets: (presets: RulePresets) =>
+    req<RulePresets>("/api/rules/presets", {
+      method: "PUT",
+      body: JSON.stringify(presets),
+    }),
+  daemonConnectUri: () => req<DaemonConnectInfo>("/api/daemon/connect-uri"),
+  authorizeTun: () =>
+    req<AuthorizeTunResult>("/api/platform/tun/authorize", { method: "POST" }),
 
   // Sources & One-Shot Quick Import
   listSources: () => req<Subscription[]>("/api/subscriptions"),

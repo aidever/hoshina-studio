@@ -288,4 +288,50 @@ impl CoreRuntime {
     pub fn target_arch() -> String {
         std::env::consts::ARCH.to_owned()
     }
+
+    /// Returns a JSON array of installed third-party Android package names on Android
+    /// (gracefully returns `"[]"` on desktop or when OS restricts package queries).
+    pub fn installed_apps() -> String {
+        #[cfg(target_os = "android")]
+        {
+            let mut pkgs: Vec<String> = Vec::new();
+            if let Ok(out) = std::process::Command::new("pm")
+                .args(["list", "packages", "-3"])
+                .output()
+                && out.status.success()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some(pkg) = line.trim().strip_prefix("package:") {
+                        let p = pkg.trim();
+                        if !p.is_empty() && p != "dev.hoshina.studio" {
+                            pkgs.push(p.to_owned());
+                        }
+                    }
+                }
+            }
+            pkgs.sort();
+            pkgs.dedup();
+            let mut json = String::from("[");
+            for (i, p) in pkgs.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push('"');
+                for ch in p.chars() {
+                    if ch == '"' || ch == '\\' {
+                        json.push('\\');
+                    }
+                    json.push(ch);
+                }
+                json.push('"');
+            }
+            json.push(']');
+            return json;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            "[]".into()
+        }
+    }
 }

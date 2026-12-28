@@ -1,0 +1,29 @@
+services:
+  hoshina-daemon:
+    image: ghcr.io/${GHCR_OWNER:-aidever}/hoshina-daemon:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hoshina-daemon
+    restart: unless-stopped
+    environment:
+      BIND_ADDR: "0.0.0.0:3001"
+      DATABASE_URL: "sqlite:///data/hoshina.db"
+      RUST_LOG: "info,easytier=warn"
+      # 可选：管理接口 Basic 鉴权与订阅 Token
+      # ADMIN_USERNAME: "admin"
+      # ADMIN_PASSWORD: "change-me"
+      # SUBSCRIPTION_TOKEN: "change-me"
+    ports:
+      # 管理 API / 订阅分发 / MCP 服务
+      - "3001:3001"
+      # 内嵌 meow-rs 混合代理端口（HTTP + SOCKS5）
+      - "7890:7890"
+      # 可选：在 UI / API 中单独开启 EasyTier P2P 套件后取消下面两行注释
+      # - "11010:11010/tcp"
+      # - "11010:11010/udp"
+    volumes:
+      - hoshina-data:/data
+
+volumes:
+  hoshina-data:

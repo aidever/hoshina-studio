@@ -1,0 +1,388 @@
+[
+  {
+    "name": "empty config",
+    "config": {},
+    "valid": true
+  },
+  {
+    "name": "unknown extensions",
+    "config": {
+      "future-option": true,
+      "rules": [
+        "AND,((NETWORK,TCP)),DIRECT"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "valid references",
+    "config": {
+      "proxies": [
+        {
+          "name": "node",
+          "type": "ss",
+          "server": "example.com",
+          "port": 443
+        }
+      ],
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "proxies": [
+            "node",
+            "DIRECT"
+          ]
+        }
+      ],
+      "rules": [
+        "DOMAIN,example.com,auto",
+        "MATCH,DIRECT"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "provider only group",
+    "config": {
+      "proxy-providers": {
+        "remote": {}
+      },
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "use": [
+            "remote"
+          ]
+        }
+      ],
+      "rule-providers": {
+        "ads": {}
+      },
+      "rules": [
+        "RULE-SET,ads,REJECT"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "automatic group",
+    "config": {
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "include-all": true
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "disabled port",
+    "config": {
+      "mixed-port": 0
+    },
+    "valid": true
+  },
+  {
+    "name": "invalid proxies{}",
+    "config": {
+      "proxies": {}
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rulesNone",
+    "config": {
+      "rules": null
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid dns[]",
+    "config": {
+      "dns": []
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid tunFalse",
+    "config": {
+      "tun": false
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid proxy-providers[]",
+    "config": {
+      "proxy-providers": []
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid mixed-port65536",
+    "config": {
+      "mixed-port": 65536
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid port-1",
+    "config": {
+      "port": -1
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid socks-port1.5",
+    "config": {
+      "socks-port": 1.5
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid root",
+    "config": [],
+    "valid": false
+  },
+  {
+    "name": "invalid node",
+    "config": {
+      "proxies": [
+        null
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "missing name",
+    "config": {
+      "proxies": [
+        {
+          "type": "ss",
+          "server": "example.com",
+          "port": 443
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "missing type",
+    "config": {
+      "proxies": [
+        {
+          "name": "node"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "reserved name",
+    "config": {
+      "proxies": [
+        {
+          "name": "DIRECT",
+          "type": "direct"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "name collision",
+    "config": {
+      "proxies": [
+        {
+          "name": "same",
+          "type": "ss",
+          "server": "example.com",
+          "port": 443
+        }
+      ],
+      "proxy-groups": [
+        {
+          "name": "same",
+          "type": "select"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "missing group reference",
+    "config": {
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "proxies": [
+            "missing"
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid reference list",
+    "config": {
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "proxies": "DIRECT"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "missing proxy provider",
+    "config": {
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "use": [
+            "missing"
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "prototype provider name",
+    "config": {
+      "proxy-groups": [
+        {
+          "name": "auto",
+          "type": "select",
+          "use": [
+            "toString"
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule None",
+    "config": {
+      "rules": [
+        null
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule ",
+    "config": {
+      "rules": [
+        ""
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule MATCH",
+    "config": {
+      "rules": [
+        "MATCH"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule DOMAIN,example.com",
+    "config": {
+      "rules": [
+        "DOMAIN,example.com"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule DOMAIN,,DIRECT",
+    "config": {
+      "rules": [
+        "DOMAIN,,DIRECT"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule MATCH,missing",
+    "config": {
+      "rules": [
+        "MATCH,missing"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid rule RULE-SET,missing,DIRECT",
+    "config": {
+      "rules": [
+        "RULE-SET,missing,DIRECT"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "missing server",
+    "config": {
+      "proxies": [
+        {
+          "name": "node",
+          "type": "ss",
+          "port": 443
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "zero proxy port",
+    "config": {
+      "proxies": [
+        {
+          "name": "node",
+          "type": "ss",
+          "server": "example.com",
+          "port": 0
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "missing proxy port",
+    "config": {
+      "proxies": [
+        {
+          "name": "node",
+          "type": "ss",
+          "server": "example.com"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "direct node without server",
+    "config": {
+      "proxies": [
+        {
+          "name": "local",
+          "type": "direct"
+        }
+      ]
+    },
+    "valid": true
+  }
+]

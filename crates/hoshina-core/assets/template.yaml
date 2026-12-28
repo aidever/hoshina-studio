@@ -1,0 +1,32 @@
+allow-lan: true
+bind-address: "*"
+client-fingerprint: chrome
+external-controller: ""
+external-controller-cors:
+  allow-origins:
+    - tauri://localhost
+    - http://tauri.localhost
+    - https://yacd.metacubex.one
+    - https://metacubex.github.io
+    - https://board.zash.run.place
+  allow-private-network: true
+external-controller-pipe: \\.\pipe\verge-mihomo
+find-process-mode: off
+geo-auto-update: true
+geo-update-interval: 24
+geox-url:
+  asn: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb
+  geoip: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
+  geosite: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
+  mmdb: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb
+ipv6: true
+keep-alive-interval: 30
+log-level: info
+mixed-port: 7890
+mode: rule
+profile:
+  store-fake-ip: true
+  store-selected: true
+secret: set-your-secret
+tcp-concurrent: true
+unified-delay: true

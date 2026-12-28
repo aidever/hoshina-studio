@@ -1,0 +1,23 @@
+(lists => {
+    const isArray = Array.isArray;
+    const replace = Function.call.bind(String.prototype.replaceAll);
+    const toString = String;
+    return function getRules(name, target) {
+        if (!isArray(lists)) throw new TypeError("公共规则列表格式错误");
+        let found;
+        for (let i = 0; i < lists.length; i++) {
+            const list = lists[i];
+            if (list && list.name === name) { found = list.rules; break; }
+        }
+        if (found === undefined) throw new Error("公共规则列表不存在: " + name);
+        if (!isArray(found)) throw new TypeError("公共规则列表格式错误");
+        const copy = [];
+        for (let i = 0; i < found.length; i++) {
+            const rule = found[i];
+            if (typeof rule !== "string") throw new TypeError("公共规则必须是字符串");
+            copy[i] = target === undefined
+                ? rule : replace(rule, "{{target}}", () => toString(target));
+        }
+        return copy;
+    };
+})

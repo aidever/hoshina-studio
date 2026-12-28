@@ -1,0 +1,8 @@
+[profile.dev]
+debug = 0
+
+[profile.release]
+debug = 0
+strip = "symbols"
+opt-level = "s"
+codegen-units = 16

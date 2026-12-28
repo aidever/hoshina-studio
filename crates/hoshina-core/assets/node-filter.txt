@@ -1,0 +1,14 @@
+function main(config) {
+  const includes = [], excludes = [];
+  for (const filter of config.filters) {
+    if (!filter.enabled) continue;
+    const regex = new RegExp(filter.pattern, filter.ignore_case ? "iu" : "u");
+    (filter.mode === "include" ? includes : excludes).push(regex);
+  }
+  return { nodes: config.proxies.filter(node => {
+    // Match the original source name, before Studio's source-ID prefix.
+    const name = node.name.slice(node.name.indexOf("___") + 3);
+    if (excludes.some(regex => regex.test(name))) return false;
+    return !includes.length || includes.some(regex => regex.test(name));
+  }) };
+}

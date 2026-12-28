@@ -1,0 +1,60 @@
+[package]
+name = "hoshina-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+boa_ast = "0.22.0"
+boa_engine = "0.22.0"
+boa_interner = "0.22.0"
+boa_parser = "0.22.0"
+cidr = "0.3"
+futures-util = "0.3"
+jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["rust_crypto"] }
+libc = "0.2"
+percent-encoding = "2"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+ring = "0.17"
+rmcp = { version = "=3.14.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tower-http = { version = "0.6", features = ["cors", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Pure-Rust Clash/mihomo core (meow-rs v0.33.3, MIT)
+meow-common = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3" }
+meow-config = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["ss", "trojan", "vless", "vmess"] }
+meow-listener = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["listener-mixed", "listener-shadowsocks"] }
+meow-proxy = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["ss", "trojan", "vless", "vmess"] }
+meow-tunnel = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3" }
+
+# Pure-Rust P2P Mesh (EasyTier v2.7.2, Apache-2.0)
+easytier = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.7.2", default-features = false, features = [
+    "aes-gcm",
+    "dhcp-ipv4",
+    "dns-resolver",
+    "icmp-proxy",
+    "management-rpc",
+    "proxy-cidr-monitor",
+    "ring-crypto",
+    "smoltcp",
+    "socks5",
+    "tcp-hole-punch",
+    "websocket",
+] }
+
+# Pure-Rust FRP v1/v2 wire protocol (NFrp v0.7.11, Apache-2.0)
+nfrp-common = { git = "https://github.com/Nu0vo1212/Rust-Frp.git", tag = "v0.7.11" }

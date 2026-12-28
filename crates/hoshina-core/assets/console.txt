@@ -1,0 +1,40 @@
+// Per-execution capture, used by Boa. Keep serialization private.
+(() => {
+  const logs = [];
+  const stringify = JSON.stringify.bind(JSON);
+  const string = String;
+  const push = Function.prototype.call.bind(Array.prototype.push);
+  let size = 0;
+  let truncated = false;
+  function text(value) {
+    try {
+      if (typeof value === 'string') return value;
+      if (value instanceof Error) return string(value);
+      return stringify(value) ?? string(value);
+    } catch {
+      try { return string(value); } catch { return '[Unprintable]'; }
+    }
+  }
+  const captured = {};
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    captured[level] = (...args) => {
+      if (truncated) return;
+      let message = '';
+      for (let i = 0; i < args.length; i++) {
+        if (i) message += ' ';
+        message += text(args[i]).slice(0, 4096);
+        if (message.length > 4096) break;
+      }
+      message = message.slice(0, 4096);
+      if (logs.length >= 200 || size + message.length > 16384) {
+        truncated = true;
+        push(logs, {level: 'warn', text: '日志已截断：最多 200 条或 16K 字符。'});
+        return;
+      }
+      size += message.length;
+      push(logs, {level, text: message});
+    };
+  }
+  globalThis.console = captured;
+  return () => stringify(logs);
+})()

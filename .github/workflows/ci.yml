@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  rust-core:
+    name: Rust Core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install protoc (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev cmake libclang-dev
+      - name: Install protoc (macOS)
+        if: runner.os == 'macOS'
+        run: brew install protobuf cmake
+      - name: Install protoc (Windows)
+        if: runner.os == 'Windows'
+        run: choco install protoc cmake --no-progress
+      - name: cargo test (core + daemon)
+        run: cargo test --workspace --test e2e
+
+  android-core-check:
+    name: Android arm64 Core Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install protobuf & cmake
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev cmake
+      - name: Cross-check hoshina-core for aarch64-linux-android
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          NDK="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          AR_aarch64_linux_android="$NDK/llvm-ar" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android26-clang" \
+          CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$PWD/cmake/android-arm64.cmake" \
+          cargo check -p hoshina-core --target aarch64-linux-android
+
+  nsh-app-test:
+    name: NSH Cross-Platform App Check & Headless E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build deps & nsh
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev cmake libclang-dev
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: nsh check & test
+        working-directory: app
+        env:
+          HOSHINA_IN_MEMORY: "1"
+        run: |
+          nsh check
+          nsh test

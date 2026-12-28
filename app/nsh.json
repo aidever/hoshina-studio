@@ -1,0 +1,60 @@
+{
+  "name": "Hoshina Studio",
+  "id": "dev.hoshina.studio",
+  "version": "0.1.0",
+  "build": 1,
+  "singleInstance": true,
+  "dependencies": {
+    "hoshina-native": {
+      "path": "ext/hoshina-native"
+    }
+  },
+  "theme": {
+    "cssVars": {
+      "light": {
+        "background": "#f5f5f7",
+        "foreground": "#1d1d1f",
+        "card": "#ffffff",
+        "card-foreground": "#1d1d1f",
+        "popover": "#ffffff",
+        "popover-foreground": "#1d1d1f",
+        "primary": "#007aff",
+        "primary-foreground": "#ffffff",
+        "secondary": "#ebebf0",
+        "secondary-foreground": "#1d1d1f",
+        "muted": "#f0f0f5",
+        "muted-foreground": "#636366",
+        "accent": "#e8f2ff",
+        "accent-foreground": "#0066d6",
+        "destructive": "#ff3b30",
+        "destructive-foreground": "#ffffff",
+        "border": "#e5e5ea",
+        "input": "#e5e5ea",
+        "ring": "#007aff",
+        "radius": "10px"
+      },
+      "dark": {
+        "background": "#141416",
+        "foreground": "#f5f5f7",
+        "card": "#1e1e21",
+        "card-foreground": "#f5f5f7",
+        "popover": "#242428",
+        "popover-foreground": "#f5f5f7",
+        "primary": "#0a84ff",
+        "primary-foreground": "#ffffff",
+        "secondary": "#2c2c30",
+        "secondary-foreground": "#f5f5f7",
+        "muted": "#26262a",
+        "muted-foreground": "#98989f",
+        "accent": "#182c45",
+        "accent-foreground": "#64b2ff",
+        "destructive": "#ff453a",
+        "destructive-foreground": "#ffffff",
+        "border": "#303036",
+        "input": "#303036",
+        "ring": "#0a84ff",
+        "radius": "10px"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+/target/
+/dist/
+/app/target/
+/app/dist/
+/app/.nsh/
+/app/ext/hoshina-native/target/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

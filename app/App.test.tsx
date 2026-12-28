@@ -127,3 +127,45 @@ test("mobile layout (android): visual app presets, DNS presets, zero manual pack
   await app.press("返回");
   await app.waitFor("Android 代理设置", { timeout: 5000 });
 });
+
+test("linux desktop layout (linux): GTK shell, live meow-rs, TUN auth flow, bypass presets, and daemon URI", async () => {
+  const app = await open("./App.tsx", {
+    platform: "linux",
+    width: 1200,
+    height: 800,
+    network: "live",
+  });
+
+  // 1. Proxy screen loads cleanly on Linux with quick-start + desktop system proxy badge
+  const home = app.texts().join("\n");
+  expect(home).toContain("星奈小筑");
+  expect(home).toContain("快速开始");
+  expect(home).toContain("系统代理关闭");
+
+  // 2. Start & stop embedded meow-rs on Linux + live mode switch
+  await app.press("仅直连启动");
+  await app.waitFor("已连接", { timeout: 5000 });
+  await app.press("全局");
+  await app.waitFor("已切换为全局代理", { timeout: 5000 });
+  await app.press("断开连接");
+  await app.waitFor("代理已断开", { timeout: 5000 });
+
+  // 3. Settings page on Linux: desktop system integration, TUN control, bypass presets, daemon connect URI
+  await app.press("设置");
+  await app.waitFor("系统集成", { timeout: 5000 });
+  const settingsText = app.texts().join("\n");
+  expect(settingsText).toContain("TUN 虚拟网卡模式");
+  expect(settingsText).toContain("登录时自动启动");
+  expect(settingsText).toContain("关闭窗口最小化到托盘");
+  expect(settingsText).not.toContain("Android 代理设置");
+
+  // 4. Advanced capabilities: Linux bypass presets & remote daemon connect string
+  await app.press("进阶功能与跨设备协作");
+  await app.waitFor("系统代理自动绕过场景", { timeout: 5000 });
+  await app.press("企业内网域名");
+  await app.waitFor("绕过场景已更新", { timeout: 5000 });
+
+  await app.press("连接远端服务端（Docker / NAS 无头模式）");
+  await app.waitFor("复制本机连接串", { timeout: 5000 });
+  expect(app.texts().join("\n")).toContain("复制局域网订阅地址");
+});

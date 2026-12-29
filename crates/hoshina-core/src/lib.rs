@@ -225,6 +225,7 @@ pub fn build_router(state: App, enable_cors: bool) -> Router {
 }
 
 pub async fn init_app(database_url: &str) -> anyhow::Result<App> {
+    vpn::init_geodata(database_url);
     let db = db::init(database_url)
         .await
         .map_err(|e| anyhow::anyhow!("init db failed: {}", e.2))?;

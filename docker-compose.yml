@@ -1,6 +1,6 @@
 services:
   hoshina-daemon:
-    image: ghcr.io/${GHCR_OWNER:-aidever}/hoshina-daemon:latest
+    image: ghcr.io/${GHCR_OWNER:-aidever}/hoshina-studio-daemon:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -10,6 +10,10 @@ services:
       BIND_ADDR: "0.0.0.0:3001"
       DATABASE_URL: "sqlite:///data/hoshina.db"
       RUST_LOG: "info,easytier=warn"
+      # 可选：自定义 EasyTier 公共/自建中继节点（多个用逗号分隔；官方 public.easytier.top 已停服）
+      # EASYTIER_PEERS: "tcp://your-easytier-peer:11010,udp://your-easytier-peer:11010"
+      # 可选：自定义 meow-rs GeoIP/规则资源目录（镜像已内置 Country.mmdb）
+      # MEOW_HOME_DIR: "/data/meow"
       # 可选：管理接口 Basic 鉴权与订阅 Token
       # ADMIN_USERNAME: "admin"
       # ADMIN_PASSWORD: "change-me"

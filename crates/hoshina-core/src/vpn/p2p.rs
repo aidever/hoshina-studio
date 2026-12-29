@@ -23,10 +23,41 @@ use tokio::sync::Mutex;
 pub const CONFIG_KIND: &str = "p2p_config";
 pub const CONFIG_ID: &str = "default";
 
-const DEFAULT_PUBLIC_PEERS: &[&str] = &[
-    "tcp://public.easytier.top:11010",
-    "udp://public.easytier.top:11010",
-];
+/// Legacy EasyTier public server domains whose DNS records now return NXDOMAIN.
+const DEAD_LEGACY_PEER_HOSTS: &[&str] = &["public.easytier.top", "public.easytier.cn"];
+
+pub fn is_dead_legacy_peer(raw: &str) -> bool {
+    url::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| DEAD_LEGACY_PEER_HOSTS.contains(&h.as_str()))
+}
+
+pub fn parse_peers_list(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_dead_legacy_peer(s))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub fn env_public_peers() -> Option<Vec<String>> {
+    let raw = std::env::var("EASYTIER_PEERS").ok()?;
+    let peers = parse_peers_list(&raw);
+    if peers.is_empty() { None } else { Some(peers) }
+}
+
+fn sanitize_public_peers(peers: &mut Vec<String>) -> usize {
+    let before = peers.len();
+    peers.retain(|p| {
+        let trimmed = p.trim();
+        !trimmed.is_empty() && !is_dead_legacy_peer(trimmed)
+    });
+    for p in peers.iter_mut() {
+        *p = p.trim().to_owned();
+    }
+    before.saturating_sub(peers.len())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -72,7 +103,7 @@ impl Default for P2pConfig {
             virtual_ip: "10.144.144.1".into(),
             target_virtual_ip: "10.144.144.1".into(),
             listen_port: 11010,
-            public_peers: DEFAULT_PUBLIC_PEERS.iter().map(|s| (*s).into()).collect(),
+            public_peers: env_public_peers().unwrap_or_default(),
             client_socks5_port: 10808,
             bridge_port: 18388,
             bridge_cipher: "aes-128-gcm".into(),
@@ -192,7 +223,21 @@ impl P2pManager {
 
     pub async fn load_config(db: &sqlx::SqlitePool) -> Result<P2pConfig> {
         match db::get::<P2pConfig>(db, CONFIG_KIND, CONFIG_ID).await {
-            Ok(cfg) => Ok(cfg),
+            Ok(mut cfg) => {
+                let removed = sanitize_public_peers(&mut cfg.public_peers);
+                if cfg.public_peers.is_empty()
+                    && let Some(env_peers) = env_public_peers()
+                {
+                    cfg.public_peers = env_peers;
+                }
+                if removed > 0 {
+                    tracing::warn!(
+                        removed,
+                        "pruned defunct EasyTier public peer(s) (public.easytier.top/cn); configure EASYTIER_PEERS or custom public_peers if NAT traversal is needed"
+                    );
+                }
+                Ok(cfg)
+            }
             Err(e) if e.0 == axum::http::StatusCode::NOT_FOUND => {
                 let cfg = P2pConfig::default();
                 db::put(db, CONFIG_KIND, CONFIG_ID, &cfg, false).await?;
@@ -203,13 +248,34 @@ impl P2pManager {
     }
 
     pub async fn save_config(db: &sqlx::SqlitePool, cfg: &P2pConfig) -> Result<()> {
-        cfg.validate()?;
-        db::put(db, CONFIG_KIND, CONFIG_ID, cfg, false).await
+        let mut clean = cfg.clone();
+        sanitize_public_peers(&mut clean.public_peers);
+        clean.validate()?;
+        db::put(db, CONFIG_KIND, CONFIG_ID, &clean, false).await
     }
 
-    pub async fn start_with(&self, cfg: P2pConfig) -> Result<()> {
+    pub async fn start_with(&self, mut cfg: P2pConfig) -> Result<()> {
+        let removed = sanitize_public_peers(&mut cfg.public_peers);
+        if removed > 0 {
+            tracing::warn!(
+                removed,
+                "ignored defunct EasyTier public peer(s) (public.easytier.top/cn)"
+            );
+        }
+        if cfg.public_peers.is_empty()
+            && let Some(env_peers) = env_public_peers()
+        {
+            cfg.public_peers = env_peers;
+        }
         cfg.validate()?;
         self.stop().await;
+
+        if cfg.public_peers.is_empty() {
+            tracing::warn!(
+                listen_port = cfg.listen_port,
+                "EasyTier starting without external peers; set EASYTIER_PEERS or configure public_peers with an active public/self-hosted EasyTier peer for NAT traversal"
+            );
+        }
 
         let toml_cfg = TomlConfig::default();
         toml_cfg.set_inst_name(cfg.hostname.clone());

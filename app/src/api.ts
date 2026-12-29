@@ -479,11 +479,12 @@ export const api = {
 
   // Zero-Config Home-Tunnel Pairing
   tunnelPairCode: () => req<TunnelPairInfo>("/api/vpn/tunnel/pair-code"),
-  tunnelHost: (nfrpUri?: string, startNow = true) =>
+  tunnelHost: (nfrpUri?: string, startNow = true, publicPeers?: string[]) =>
     req<TunnelPairInfo>("/api/vpn/tunnel/host", {
       method: "POST",
       body: JSON.stringify({
         nfrp_uri: nfrpUri?.trim() || null,
+        public_peers: publicPeers,
         start_now: startNow,
       }),
     }),

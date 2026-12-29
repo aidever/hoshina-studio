@@ -51,6 +51,7 @@ export function VpnPage(props: { onGoSubscriptions?: () => void }) {
 
   // Zero-config Home-Tunnel Pairing state
   const tunnelInfo = signal<TunnelPairInfo | null>(null);
+  const p2pPeersInput = signal("");
   const nfrpUriInput = signal("");
   const joinCodeInput = signal("");
 
@@ -67,13 +68,14 @@ export function VpnPage(props: { onGoSubscriptions?: () => void }) {
 
   async function refreshAll() {
     try {
-      const [s, pr, ps, profs, srcs, tInfo] = await Promise.all([
+      const [s, pr, ps, profs, srcs, tInfo, p2pCfg] = await Promise.all([
         api.vpnStatus(),
         api.vpnPreferences(),
         api.platformStatus().catch(() => null),
         api.listProfiles().catch(() => [] as Profile[]),
         api.listSources().catch(() => [] as Subscription[]),
         api.tunnelPairCode().catch(() => null),
+        api.p2pGetConfig().catch(() => null),
       ]);
       snap.set(s);
       prefs.set(pr);
@@ -81,6 +83,9 @@ export function VpnPage(props: { onGoSubscriptions?: () => void }) {
       profiles.set(profs);
       sources.set(srcs);
       if (tInfo) tunnelInfo.set(tInfo);
+      if (p2pCfg && !p2pPeersInput() && p2pCfg.public_peers.length > 0) {
+        p2pPeersInput.set(p2pCfg.public_peers.join(", "));
+      }
 
       if (!pr.enable_tunnel_suite && tab() === "home") {
         tab.set("nodes");
@@ -279,7 +284,15 @@ export function VpnPage(props: { onGoSubscriptions?: () => void }) {
   async function hostHomeTunnel() {
     busy.set(true);
     try {
-      const info = await api.tunnelHost(nfrpUriInput(), true);
+      const peers = p2pPeersInput()
+        .split(/[\s,;]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const info = await api.tunnelHost(
+        nfrpUriInput(),
+        true,
+        peers.length > 0 ? peers : undefined,
+      );
       tunnelInfo.set(info);
       showNotice("回家通道已一键开启，直接复制配对码到手机或外出电脑即可连接", "ok");
       await refreshAll();
@@ -712,23 +725,31 @@ export function VpnPage(props: { onGoSubscriptions?: () => void }) {
               ) : null}
 
               <DisclosureSection
-                title="可选：绑定慢速 NFrp 兜底服务器"
-                subtitle="仅在 P2P 打洞失败时自动回退，填一行地址即可"
+                title="可选：配置 EasyTier 中继节点与 NFrp 兜底服务器"
+                subtitle="用于跨 NAT 发现对端（EasyTier 共享/自建节点）或在 P2P 打洞失败时自动回退（NFrp）"
               >
-                <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap", alignItems: "flex-end" }}>
+                <View style={{ gap: S.xs }}>
                   <TextField
-                    label="NFrp 服务器地址"
-                    value={nfrpUriInput()}
-                    placeholder="frp://token@frp.example.com:7000/18388"
-                    onChange={(v) => nfrpUriInput.set(v)}
+                    label="EasyTier 公共/自建中继节点（多个用逗号分隔）"
+                    value={p2pPeersInput()}
+                    placeholder="tcp://your-peer.example.com:11010, udp://your-peer.example.com:11010"
+                    onChange={(v) => p2pPeersInput.set(v)}
                   />
-                  <ActionButton
-                    label="应用并更新配对码"
-                    variant="primary"
-                    small
-                    disabled={busy()}
-                    onPress={hostHomeTunnel}
-                  />
+                  <View style={{ flexDirection: "row", gap: S.xs, flexWrap: "wrap", alignItems: "flex-end" }}>
+                    <TextField
+                      label="NFrp 服务器地址"
+                      value={nfrpUriInput()}
+                      placeholder="frp://token@frp.example.com:7000/18388"
+                      onChange={(v) => nfrpUriInput.set(v)}
+                    />
+                    <ActionButton
+                      label="应用并更新配对码"
+                      variant="primary"
+                      small
+                      disabled={busy()}
+                      onPress={hostHomeTunnel}
+                    />
+                  </View>
                 </View>
               </DisclosureSection>
             </GroupSection>

@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path as FsPath, PathBuf},
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -50,6 +51,103 @@ const SELECTION_ID: &str = "default";
 const CHOICES_KIND: &str = "vpn_choices";
 const CHOICES_ID: &str = "default";
 const MAX_LOGS: usize = 500;
+
+fn sqlite_data_dir(database_url: &str) -> Option<PathBuf> {
+    let raw = database_url
+        .strip_prefix("sqlite://")
+        .or_else(|| database_url.strip_prefix("sqlite:"))
+        .unwrap_or(database_url);
+    let path_part = raw.split('?').next().unwrap_or(raw).trim();
+    if path_part.is_empty() || path_part == ":memory:" {
+        return None;
+    }
+    FsPath::new(path_part)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(FsPath::to_path_buf)
+}
+
+/// Configures `meow-rs` home directory (honoring `MEOW_HOME_DIR`) and ensures
+/// `Country.mmdb` is present at `meow_config::default_geoip_path()` by seeding
+/// from `<db_dir>/Country.mmdb` or bundled system locations when absent.
+pub fn init_geodata(database_url: &str) {
+    if let Ok(custom_home) = std::env::var("MEOW_HOME_DIR") {
+        let trimmed = custom_home.trim();
+        if !trimmed.is_empty() {
+            meow_common::set_home_dir(PathBuf::from(trimmed));
+        }
+    }
+    let mut extra = Vec::new();
+    if let Some(dir) = sqlite_data_dir(database_url) {
+        extra.push(dir);
+    }
+    ensure_geoip_available(&extra);
+}
+
+fn seed_geodata_file(target: &FsPath, names: &[&str], extra_search_dirs: &[PathBuf]) {
+    if std::fs::metadata(target).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return;
+    }
+
+    let mut search_dirs: Vec<PathBuf> = extra_search_dirs.to_vec();
+    search_dirs.push(PathBuf::from("/data"));
+    search_dirs.push(PathBuf::from("/usr/share/hoshina"));
+    search_dirs.push(PathBuf::from("/usr/local/share/hoshina"));
+    search_dirs.push(PathBuf::from("/root/.config/meow"));
+
+    for dir in search_dirs {
+        for name in names {
+            let src = dir.join(name);
+            if src == target {
+                continue;
+            }
+            if std::fs::metadata(&src).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::copy(&src, target) {
+                    Ok(_) => {
+                        tracing::info!(
+                            src = %src.display(),
+                            dst = %target.display(),
+                            "seeded geodata file for meow-rs"
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            src = %src.display(),
+                            dst = %target.display(),
+                            error = %e,
+                            "failed to copy geodata file"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ensures `Country.mmdb`, `geosite.dat`, and `GeoLite2-ASN.mmdb` exist at
+/// `meow-config`'s default paths by copying from well-known fallback locations
+/// if missing or empty.
+pub fn ensure_geoip_available(extra_search_dirs: &[PathBuf]) {
+    seed_geodata_file(
+        &meow_config::default_geoip_path(),
+        &["Country.mmdb", "country.mmdb"],
+        extra_search_dirs,
+    );
+    seed_geodata_file(
+        &meow_config::default_geosite_path(),
+        &["geosite.dat", "GeoSite.dat"],
+        extra_search_dirs,
+    );
+    seed_geodata_file(
+        &meow_config::default_asn_path(),
+        &["GeoLite2-ASN.mmdb", "ASN.mmdb"],
+        extra_search_dirs,
+    );
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -322,6 +420,7 @@ impl Manager {
             s.push_log("info", format!("正在加载配置并启动 meow-rs（{subscription_name}）"));
         }
 
+        ensure_geoip_available(&[]);
         let cfg = match meow_config::load_config_from_str(&yaml).await {
             Ok(c) => c,
             Err(e) => {
@@ -586,6 +685,7 @@ impl Manager {
 
 /// Validates generated Clash YAML directly with embedded `meow-config` (replaces `mihomo -t`).
 pub async fn check_publication(output: &Value) -> Result<bool> {
+    ensure_geoip_available(&[]);
     let yaml = serde_yaml::to_string(output)
         .map_err(|e| Error::bad("CORE_CHECK_FAILED", format!("序列化 YAML 失败：{e}")))?;
     meow_config::load_config_from_str(&yaml)
@@ -1298,6 +1398,8 @@ pub struct TunnelHostReq {
     #[serde(default)]
     pub nfrp_uri: Option<String>,
     #[serde(default)]
+    pub public_peers: Option<Vec<String>>,
+    #[serde(default)]
     pub start_now: Option<bool>,
 }
 
@@ -1318,6 +1420,12 @@ pub async fn tunnel_host(
     p2p_cfg.role = "exit_node".into();
     p2p_cfg.virtual_ip = "10.144.144.1".into();
     p2p_cfg.target_virtual_ip = "10.144.144.1".into();
+    if let Some(peers) = req.public_peers {
+        p2p_cfg.public_peers = peers
+            .into_iter()
+            .flat_map(|item| p2p::parse_peers_list(&item))
+            .collect();
+    }
     if p2p_cfg.network_name.trim().is_empty() || p2p_cfg.network_secret.trim().len() < 4 {
         let fresh = p2p::P2pConfig::default();
         p2p_cfg.network_name = fresh.network_name;
@@ -1431,7 +1539,7 @@ mod pair_tests {
             bridge_port: 18388,
             bridge_cipher: "aes-128-gcm".into(),
             bridge_password: "pw".into(),
-            public_peers: vec!["tcp://public.easytier.top:11010".into()],
+            public_peers: vec!["tcp://peer.example.com:11010".into()],
             nfrp_target: Some("frp.example.com:18388".into()),
         };
         let code = encode_pair_code(&bundle).unwrap();
@@ -1445,6 +1553,103 @@ mod pair_tests {
         assert_eq!(frp.token, "tok123");
         assert_eq!(frp.remote_port, 19999);
         assert_eq!(frp.local_port, 18388);
+    }
+
+    #[tokio::test]
+    async fn meow_config_supports_vless_vision_and_hysteria2_and_wireguard() {
+        let yaml = r#"
+mixed-port: 7890
+mode: rule
+proxies:
+  - name: "v6-vision"
+    type: vless
+    server: 198.51.100.1
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: example.com
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      short-id: "01234567"
+  - name: "airport-hy2"
+    type: hysteria2
+    server: 198.51.100.2
+    port: 443
+    password: "test-password"
+    sni: example.com
+    skip-cert-verify: true
+  - name: "wg-outbound"
+    type: wireguard
+    server: 198.51.100.3
+    port: 51820
+    ip: 10.0.0.2
+    private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    udp: true
+  - name: "anytls-node"
+    type: anytls
+    server: 198.51.100.4
+    port: 443
+    password: "test-password"
+    sni: example.com
+    skip-cert-verify: true
+  - name: "snell-node"
+    type: snell
+    server: 198.51.100.5
+    port: 443
+    psk: "test-psk"
+    version: 4
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - v6-vision
+      - airport-hy2
+      - wg-outbound
+      - anytls-node
+      - snell-node
+rules:
+  - MATCH,PROXY
+"#;
+        let cfg = meow_config::load_config_from_str(yaml)
+            .await
+            .expect("all meow-rs protocols must be compiled in");
+        assert!(cfg.proxies.contains_key("v6-vision"));
+        assert!(cfg.proxies.contains_key("airport-hy2"));
+        assert!(cfg.proxies.contains_key("wg-outbound"));
+        assert!(cfg.proxies.contains_key("anytls-node"));
+        assert!(cfg.proxies.contains_key("snell-node"));
+    }
+
+    #[test]
+    fn p2p_prunes_dead_easytier_public_peers_and_keeps_custom_peers() {
+        assert!(p2p::is_dead_legacy_peer("tcp://public.easytier.top:11010"));
+        assert!(p2p::is_dead_legacy_peer("udp://PUBLIC.EASYTIER.CN:11010"));
+        assert!(!p2p::is_dead_legacy_peer("tcp://peer.example.com:11010"));
+
+        let parsed = p2p::parse_peers_list(
+            "tcp://public.easytier.top:11010, tcp://my-vps.example.com:11010; udp://public.easytier.cn:11010 udp://my-vps.example.com:11010",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                "tcp://my-vps.example.com:11010".to_owned(),
+                "udp://my-vps.example.com:11010".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn sqlite_data_dir_extracts_parent_path() {
+        assert_eq!(
+            sqlite_data_dir("sqlite:///data/hoshina.db"),
+            Some(PathBuf::from("/data"))
+        );
+        assert_eq!(sqlite_data_dir("sqlite::memory:"), None);
     }
 }
 

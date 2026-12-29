@@ -34,11 +34,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
-# Pure-Rust Clash/mihomo core (meow-rs v0.33.3, MIT)
+# Pure-Rust Clash/mihomo core (meow-rs v0.33.3, MIT) — ALL protocols & transports enabled:
+# Outbound: ss (+ obfs/v2ray-plugin/shadow-tls/restls/jls/gost-plugin/kcptun/ech-tls-tunnel),
+# trojan, vless (+ reality/vless-vision/vless-encryption), vmess, snell, hysteria2, anytls,
+# wireguard, masque, trusttunnel (+ trusttunnel-h3), mux, public-suffix.
+# DNS: encrypted (DoT/DoH), doh-h2, quic-dns (DoQ/DoH3), dns-server.
+# Inbound: http, socks5, mixed, tproxy, shadowsocks, wireguard, anytls, vless.
 meow-common = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3" }
-meow-config = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["ss", "trojan", "vless", "vmess"] }
-meow-listener = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["listener-mixed", "listener-shadowsocks"] }
-meow-proxy = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["ss", "trojan", "vless", "vmess"] }
+meow-config = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", features = ["anytls", "wireguard", "masque", "trusttunnel", "trusttunnel-h3", "dns-quic"] }
+meow-dns = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", features = ["encrypted", "doh-h2", "quic-dns", "dns-server"] }
+meow-listener = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", default-features = false, features = ["listener-http", "listener-socks5", "listener-mixed", "listener-tproxy", "listener-shadowsocks", "listener-wireguard", "listener-anytls", "listener-vless"] }
+meow-proxy = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3", features = ["anytls", "wireguard", "masque", "trusttunnel", "trusttunnel-h3"] }
 meow-tunnel = { git = "https://github.com/meow-rs/meow-rs.git", tag = "v0.33.3" }
 
 # Pure-Rust P2P Mesh (EasyTier v2.7.2, Apache-2.0)
